@@ -29,7 +29,7 @@ The verification script builds a standalone private-runtime preview and a local 
 - Windows v2.6 preview: internal build, unsigned, and limited to client-managed Claude Code sessions.
 - macOS: no client or Network Extension implementation is present.
 - Provider acceptance: the previously tested static SOCKS5 address timed out at TCP. Authentication and exit identity remain unverified.
-- GitHub publishing: a local Git repository is initialized. GitHub CLI has no authenticated account on the build machine.
+- GitHub publishing: the public source repository and Windows CI are active. No customer Release has been published, and GitHub CLI has no authenticated account on the build machine.
 - Signing: Authenticode and Apple Developer ID signing credentials are not present in the project.
 
 The product design, staged implementation plan, Windows isolation review, and dated system audit are under `docs/`.

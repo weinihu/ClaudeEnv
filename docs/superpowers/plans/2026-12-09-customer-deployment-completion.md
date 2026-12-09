@@ -83,8 +83,9 @@ Complete each phase, inspect its code and evidence, then record a review before 
 
 **Deliverable:** Reproducible Windows/macOS source repository, CI build matrix, signed release workflow, and customer-download Release assets.
 
-- [ ] Initialize a reviewed repository with secrets, local databases, screenshots, old binaries, and test scratch data excluded.
-- [ ] Add Windows and macOS CI builds, static checks, protocol tests, and artifact checksums.
+- [x] Create the public GitHub source repository and exclude local secrets, databases, generated binaries, and test data from commits.
+- [x] Add Windows source, protocol, runtime, activation, and admin UI checks to CI.
+- [ ] Add macOS CI, release artifact checksums, and a signed release workflow.
 - [ ] Resolve licensing and provide exact corresponding source for bundled third-party binaries and all required notices.
 - [ ] Sign Windows installer with Authenticode and macOS package with Developer ID, hardened runtime, and notarization.
 - [ ] Publish versioned releases with SHA-256 manifest, release notes, supported OS list, upgrade/rollback instructions, and license files.
@@ -96,17 +97,18 @@ Complete each phase, inspect its code and evidence, then record a review before 
 - A real, designated SOCKS5 endpoint with permission to use it for acceptance. Never use pasted production credentials in fixtures or reports.
 - A Windows test machine that can approve installation of a signed service and permits safe firewall tests. An administrator account is required for the product guard, though phase 1 harness is unprivileged.
 - A Mac with the required macOS version and Apple Developer ID/Network Extension entitlements for install and signing tests.
-- GitHub account authorization and repository names to create/push a remote and publish Releases.
+- GitHub Release authorization for publishing customer downloads.
 - Authenticode signing certificate for Windows and Apple Developer account for macOS signing/notarization.
+- Decide whether Claude in a browser means protecting the whole enrolled browser process or routing only Claude sites through a dedicated browser profile or extension.
 
 ## Current status
 
 - Phase 1: AppContainer identity, Claude CLI startup using a scoped executable ACL, sample-project read/write, and external direct-network blocking are verified. The loopback TCP relay is unreachable and loopback UDP is reachable. An elevated WFP relay and deny proof is still required.
-- Phase 2: the current Windows preview passes local authenticated SOCKS5 and HTTP CONNECT fixtures. The new clean-source build script passes its local protocol/runtime/session suite. The real provider was unreachable in the last audit.
+- Phase 2: the Windows source suite passes locally and on GitHub Actions. It covers authenticated and unauthenticated SOCKS5 fixtures, runtime shutdown and failure cases, managed Claude health trips, the admin worker BOM case, and local demo activation. Real upstream egress and dual-witness health are not verified.
 - Phase 3: not complete. Existing preview only protects client-launched sessions.
 - Phase 4: not started. No Mac or Apple signing identity is present on this host.
 - Phase 5: partial local Windows checks exist. Clean VM, messy-device matrix, adapter removal, and restore-under-crash need real acceptance.
-- Phase 6: local Git initialized and source files separated from ignored binaries and test data. The GitHub CLI is not authenticated, and no signing certificates are present.
+- Phase 6: public source repository `weinihu/ClaudeEnv` is active and the Windows CI run for commit `e31f340` passed. macOS CI, third-party source/license audit, signed artifacts, checksums, and customer Releases remain incomplete.
 
 ## Phase 1 review
 
@@ -114,6 +116,6 @@ The Phase 1 review is recorded in `docs/windows-isolation-phase-1-review-2026-12
 
 ## Phase 2 local review
 
-`work/sales/Test-WindowsSource.ps1` completed successfully on the current Windows 11 x64 host. It verified SHA-256 for both pinned Mihomo archives, six Node licensing tests, the client source build, baseline routing checks, Mihomo startup/tunnel/shutdown/failure fixtures, managed Claude health-trip fixtures, local native Claude version invocation, server EXE UI/database behavior, and a fresh local demo-card activation and device bind. The UI activation integration was changed to keep its input/output streams open while the desktop form runs. The observed client ID matched the local SQLite binding, and the test revoked the card before exiting.
+`work/sales/Test-WindowsSource.ps1` completed successfully on the current Windows 11 x64 host and the Windows GitHub Actions runner. It verified SHA-256 for both pinned Mihomo archives, six Node licensing tests, the client source build, baseline routing checks, Mihomo startup/tunnel/shutdown/failure fixtures, managed Claude health-trip fixtures, local native Claude version invocation, server EXE UI/database behavior, and a fresh local demo-card activation and device bind. The admin worker now accepts repeated UTF-8 BOM prefixes and reports worker details only when the test diagnostic flag is enabled. The UI activation integration was changed to keep its input/output streams open while the desktop form runs. The observed client ID matched the local SQLite binding, and the test revoked the card before exiting.
 
 This does not pass Phase 1's process isolation gate or establish real provider egress. The new Windows source build emits an internal standalone preview and local demo artifacts. Neither is an approved signed customer installer.
