@@ -33,4 +33,16 @@ jobs:
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 
       - name: Run SOCKS5 parser tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+        shell: pwsh
+        run: |
+          $logPath = Join-Path $env:RUNNER_TEMP 'claudeenv-rust-core-test.log'
+          cargo test --manifest-path src-tauri/Cargo.toml --locked *> $logPath
+          $testExitCode = $LASTEXITCODE
+          Get-Content -LiteralPath $logPath
+          if ($testExitCode -ne 0) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '## Rust core test failure'
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```text'
+            Get-Content -LiteralPath $logPath -Tail 120 | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```'
+          }
+          exit $testExitCode
