@@ -68,7 +68,7 @@ jobs:
           $interruptionOutput = & $proof --run (Get-Location).Path --wfp --simulate-interruption-after-policy 2>&1
           $interruptedExit = $LASTEXITCODE
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Simulated interruption output. $($interruptionOutput -join ' | ')"
-          if ($interruptedExit -ne 87) { Stop-WfpStage "Simulated hard interruption returned unexpected exit code $interruptedExit." }
+          if ($interruptedExit -ne 87) { Stop-WfpStage "Simulated hard interruption returned unexpected exit code $interruptedExit. Harness output=[$($interruptionOutput -join ' | ')]." }
           $afterInterruption = @()
           if (Test-Path $recoveryDirectory) { $afterInterruption = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
           $recoveryChanges = @(Compare-Object -ReferenceObject ([string[]]$before) -DifferenceObject ([string[]]$afterInterruption))
