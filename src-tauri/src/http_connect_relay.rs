@@ -1,4 +1,4 @@
-use crate::health::HealthState;
+use crate::health::{HealthState, HealthSubscription};
 use crate::socks5::Socks5Endpoint;
 use crate::socks5_transport::{Socks5ConnectError, Socks5Destination, connect_socks5};
 use base64::Engine;
@@ -11,7 +11,6 @@ use subtle::ConstantTimeEq;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
-use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, timeout_at};
 use url::{Host, Url};
@@ -52,7 +51,7 @@ impl std::error::Error for HttpConnectRelayError {}
 
 impl HttpConnectRelay {
     pub async fn start(
-        health: watch::Receiver<HealthState>,
+        health: HealthSubscription,
         endpoint: Arc<Socks5Endpoint>,
         connect_timeout: Duration,
         header_timeout: Duration,
@@ -142,7 +141,7 @@ async fn run_listener(
     access_token: Arc<Zeroizing<String>>,
     connect_timeout: Duration,
     header_timeout: Duration,
-    mut health: watch::Receiver<HealthState>,
+    mut health: HealthSubscription,
     mut shutdown_receiver: oneshot::Receiver<()>,
 ) {
     let mut sessions = JoinSet::new();
@@ -157,7 +156,7 @@ async fn run_listener(
                     drop(client);
                     continue;
                 }
-                if *health.borrow() != HealthState::Protected { drop(client); continue; }
+                if health.state() != HealthState::Protected { drop(client); continue; }
                 if sessions.len() >= MAX_ACTIVE_SESSIONS {
                     drop(client);
                     continue;
@@ -191,11 +190,11 @@ async fn serve_client(
     access_token: Arc<Zeroizing<String>>,
     connect_timeout: Duration,
     header_timeout: Duration,
-    mut health: watch::Receiver<HealthState>,
+    mut health: HealthSubscription,
 ) {
     let header_deadline = Instant::now() + header_timeout;
     let header_result = tokio::select! { result = read_connect_headers(&mut client, header_deadline) => result, _ = wait_until_unprotected(&mut health) => return };
-    if *health.borrow() != HealthState::Protected {
+    if health.state() != HealthState::Protected {
         return;
     }
     let (headers, prefetched) = match header_result {
@@ -228,7 +227,7 @@ async fn serve_client(
     };
 
     let upstream_result = tokio::select! { result = connect_socks5(&endpoint, destination, connect_timeout) => result, _ = wait_until_unprotected(&mut health) => return };
-    if *health.borrow() != HealthState::Protected {
+    if health.state() != HealthState::Protected {
         return;
     }
     let mut upstream = match upstream_result {
@@ -257,9 +256,9 @@ async fn serve_client(
     tokio::select! { _ = copy_bidirectional(&mut client, &mut upstream) => {}, _ = wait_until_unprotected(&mut health) => {} }
 }
 
-async fn wait_until_unprotected(health: &mut watch::Receiver<HealthState>) {
+async fn wait_until_unprotected(health: &mut HealthSubscription) {
     loop {
-        if *health.borrow() != HealthState::Protected {
+        if health.state() != HealthState::Protected {
             return;
         }
         if health.changed().await.is_err() {

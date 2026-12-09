@@ -51,6 +51,19 @@ pub struct HealthController {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
+pub struct HealthSubscription {
+    receiver: watch::Receiver<HealthState>,
+}
+
+impl HealthSubscription {
+    pub fn state(&self) -> HealthState {
+        *self.receiver.borrow()
+    }
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        self.receiver.changed().await
+    }
+}
+
 impl HealthController {
     pub fn new(lease: Duration, expected_exit: Option<IpAddr>) -> Result<Self, &'static str> {
         if lease.is_zero() {
@@ -84,8 +97,10 @@ impl HealthController {
         });
         Ok(this)
     }
-    pub fn subscribe(&self) -> watch::Receiver<HealthState> {
-        self.sender.subscribe()
+    pub fn subscribe(&self) -> HealthSubscription {
+        HealthSubscription {
+            receiver: self.sender.subscribe(),
+        }
     }
     pub fn state(&self) -> HealthState {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).state
@@ -173,6 +188,13 @@ impl HealthController {
         if s.generation != token.generation || s.state != HealthState::Protected {
             return Err("stale verification");
         };
+        if s.expires.is_none_or(|deadline| Instant::now() >= deadline) {
+            s.generation = s.generation.wrapping_add(1);
+            s.state = HealthState::Tripped;
+            s.expires = None;
+            self.sender.send_replace(HealthState::Tripped);
+            return Err("health lease is not renewable");
+        }
         s.expires = Some(Instant::now() + self.lease);
         self.sender.send_replace(HealthState::Protected);
         Ok(())

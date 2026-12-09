@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-fn verified_health() -> tokio::sync::watch::Receiver<claudeenv_core::health::HealthState> {
+fn verified_health() -> HealthController {
     let health = HealthController::new(Duration::from_secs(30), None).unwrap();
     let token = health.begin_activation().unwrap();
     health
@@ -35,12 +35,7 @@ fn verified_health() -> tokio::sync::watch::Receiver<claudeenv_core::health::Hea
             },
         )
         .unwrap();
-    let receiver = health.subscribe();
-    tokio::spawn(async move {
-        let _keep_alive = health;
-        std::future::pending::<()>().await;
-    });
-    receiver
+    health
 }
 
 fn verified_controller() -> (HealthController, claudeenv_core::health::VerificationToken) {
@@ -72,9 +67,9 @@ fn verified_controller() -> (HealthController, claudeenv_core::health::Verificat
 
 #[tokio::test]
 async fn relay_rejects_connect_while_health_is_closed() {
-    let (_, health) = tokio::sync::watch::channel(claudeenv_core::health::HealthState::Closed);
+    let health = HealthController::new(Duration::from_secs(10), None).unwrap();
     let relay = HttpConnectRelay::start(
-        health,
+        health.subscribe(),
         unauthenticated_endpoint("127.0.0.1:9".parse().unwrap()),
         Duration::from_secs(1),
         Duration::from_secs(1),
@@ -277,8 +272,9 @@ bounded_test!(
             assert_eq!(&request_payload, b"ping");
             stream.write_all(b"pong").unwrap();
         });
+        let health = verified_health();
         let relay = HttpConnectRelay::start(
-            verified_health(),
+            health.subscribe(),
             unauthenticated_endpoint(proxy_address),
             Duration::from_secs(2),
             Duration::from_secs(2),
@@ -312,8 +308,9 @@ bounded_test!(rejects_clients_without_the_random_proxy_credential, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let health = verified_health();
     let relay = HttpConnectRelay::start(
-        verified_health(),
+        health.subscribe(),
         endpoint,
         Duration::from_secs(2),
         Duration::from_secs(2),
@@ -339,8 +336,9 @@ bounded_test!(rejects_non_connect_requests_before_touching_the_upstream, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let health = verified_health();
     let relay = HttpConnectRelay::start(
-        verified_health(),
+        health.subscribe(),
         endpoint,
         Duration::from_secs(2),
         Duration::from_secs(2),
@@ -364,8 +362,9 @@ bounded_test!(requires_one_host_header_matching_the_connect_authority, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let health = verified_health();
     let relay = HttpConnectRelay::start(
-        verified_health(),
+        health.subscribe(),
         endpoint,
         Duration::from_secs(2),
         Duration::from_secs(2),
@@ -412,8 +411,9 @@ bounded_test!(
             assert_eq!(&target[..usize::from(length[0])], b"api.anthropic.com");
             stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
         });
+        let health = verified_health();
         let relay = HttpConnectRelay::start(
-            verified_health(),
+            health.subscribe(),
             unauthenticated_endpoint(proxy_address),
             Duration::from_secs(2),
             Duration::from_secs(2),
@@ -454,8 +454,9 @@ bounded_test!(shutdown_terminates_an_active_tunnel, {
         let mut payload = [0_u8; 1];
         let _ = stream.read(&mut payload);
     });
+    let health = verified_health();
     let relay = HttpConnectRelay::start(
-        verified_health(),
+        health.subscribe(),
         unauthenticated_endpoint(proxy_address),
         Duration::from_secs(2),
         Duration::from_secs(2),
@@ -495,8 +496,9 @@ bounded_test!(shutdown_cancels_a_stalled_socks5_handshake, {
         let mut response = [0_u8; 2];
         let _ = stream.read_exact(&mut response);
     });
+    let health = verified_health();
     let relay = HttpConnectRelay::start(
-        verified_health(),
+        health.subscribe(),
         unauthenticated_endpoint(proxy_address),
         Duration::from_secs(10),
         Duration::from_secs(2),
@@ -533,8 +535,9 @@ bounded_test!(closes_clients_that_do_not_finish_http_headers_in_time, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let health = verified_health();
     let relay = HttpConnectRelay::start(
-        verified_health(),
+        health.subscribe(),
         endpoint,
         Duration::from_secs(2),
         Duration::from_millis(100),
@@ -562,8 +565,9 @@ bounded_test!(
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+        let health = verified_health();
         let relay = HttpConnectRelay::start(
-            verified_health(),
+            health.subscribe(),
             endpoint,
             Duration::from_secs(2),
             Duration::from_secs(2),
@@ -588,8 +592,9 @@ bounded_test!(
 bounded_test!(one_click_shutdown_closes_the_loopback_listener, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let health = verified_health();
     let relay = HttpConnectRelay::start(
-        verified_health(),
+        health.subscribe(),
         endpoint,
         Duration::from_secs(2),
         Duration::from_secs(2),

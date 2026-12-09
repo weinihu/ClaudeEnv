@@ -61,7 +61,7 @@ async fn transitions_before_subscription_are_retained() {
     let h = HealthController::new(Duration::from_secs(1), None).unwrap();
     let t = h.begin_activation().unwrap();
     h.verify(t, ev()).unwrap();
-    assert_eq!(*h.subscribe().borrow(), HealthState::Protected);
+    assert_eq!(h.subscribe().state(), HealthState::Protected);
 }
 
 #[tokio::test]
