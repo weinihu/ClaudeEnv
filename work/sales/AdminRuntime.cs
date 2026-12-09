@@ -79,6 +79,9 @@ internal sealed class AdminRuntime : IDisposable
             if (reply.code == "EACCES") throw new IOException("当前端口无法监听，请更换端口后重试。");
             if (reply.code == "DUPLICATE_CARD") throw new IOException("这张卡密已存在或已停用，请换一个新卡密。");
             if (reply.code == "CARD_FORMAT") throw new IOException("请输入 16 位卡密或旧版 NS- 卡密。");
+            if (Environment.GetEnvironmentVariable("CLAUDEENV_ADMIN_DIAGNOSTICS") == "1" &&
+                !String.IsNullOrWhiteSpace(reply.message))
+                throw new IOException("操作失败，请检查数据库状态后重试。工作进程诊断：" + reply.message);
             throw new IOException("操作失败，请检查数据库状态后重试。");
         }
         return reply;
@@ -115,6 +118,7 @@ internal sealed class AdminRuntime : IDisposable
     {
         public bool ok { get; set; }
         public string code { get; set; }
+        public string message { get; set; }
         public string card { get; set; }
         public string id { get; set; }
         public int port { get; set; }

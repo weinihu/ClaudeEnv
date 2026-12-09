@@ -16,13 +16,33 @@ internal static class AdminTests
     [STAThread]
     private static void Main(string[] args)
     {
-        try { Run(args[0]); Console.WriteLine("Admin EXE UI, bundled runtime, and database persistence verified."); }
+        try
+        {
+            Environment.SetEnvironmentVariable("CLAUDEENV_ADMIN_DIAGNOSTICS", "1");
+            TestWorkerErrorDiagnostics(args[0]);
+            Run(args[0]);
+            Console.WriteLine("Admin EXE UI, bundled runtime, and database persistence verified.");
+        }
         catch (Exception error)
         {
             Console.Error.WriteLine(error.GetType().FullName);
             Console.Error.WriteLine(error.Message);
             Console.Error.WriteLine(error.StackTrace);
             Environment.ExitCode = 1;
+        }
+    }
+
+    private static void TestWorkerErrorDiagnostics(string folder)
+    {
+        using (var runtime = new AdminRuntime(Path.Combine(folder, "diagnostics.sqlite"),
+            Path.Combine(folder, "runtime-v1.4")))
+        {
+            IOException failure = null;
+            try { runtime.Send(new { action = "unknown-test-operation" }).GetAwaiter().GetResult(); }
+            catch (IOException error) { failure = error; }
+            Check(failure != null && failure.Message.Contains("Unknown operation"),
+                "test mode preserves the worker error detail for diagnosis. Actual: " +
+                (failure == null ? "no IOException" : failure.Message));
         }
     }
 

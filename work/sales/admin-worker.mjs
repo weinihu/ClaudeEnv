@@ -45,7 +45,9 @@ try {
       const result = await run(JSON.parse(line));
       process.stdout.write(JSON.stringify({ ok: true, ...result }) + '\n');
     } catch (error) {
-      process.stdout.write(JSON.stringify({ ok: false, code: error.code ?? 'FAILED' }) + '\n');
+      const reply = { ok: false, code: error.code ?? 'FAILED' };
+      if (process.env.CLAUDEENV_ADMIN_DIAGNOSTICS === '1') reply.message = error.message;
+      process.stdout.write(JSON.stringify(reply) + '\n');
     }
   }
 } finally {
