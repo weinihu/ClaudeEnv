@@ -174,6 +174,30 @@ bounded_test! {
         worker.join().unwrap();
     }
 }
+
+bounded_test! {
+    rejected_runtime_renewal_closes_an_active_connect_tunnel, {
+        let (proxy_address, worker) = mock_socks5_server(echo_socks_tunnel);
+        let (health, session) = verified_controller();
+        let (_relay, mut client) = open_echo_tunnel(&health, proxy_address).await;
+        client.write_all(b"alive").await.unwrap();
+        let mut reply = [0; 5];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"alive");
+        let failed = RouteEvidence {
+            socks5_connect: true,
+            proxy_dns: true,
+            witnesses: [
+                WitnessObservation { provider: WitnessProvider::ProviderA, https: true, exit_ip: "203.0.113.1".parse().unwrap() },
+                WitnessObservation { provider: WitnessProvider::ProviderB, https: true, exit_ip: "203.0.113.2".parse().unwrap() },
+            ],
+        };
+        assert!(health.renew(session, failed).is_err());
+        let mut byte = [0; 1];
+        assert_eq!(tokio::time::timeout(Duration::from_secs(1), client.read(&mut byte)).await.unwrap().unwrap(), 0);
+        worker.join().unwrap();
+    }
+}
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use url::Url;
 

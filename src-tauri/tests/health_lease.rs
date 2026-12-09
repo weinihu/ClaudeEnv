@@ -147,3 +147,33 @@ async fn stale_renewal_does_not_trip_a_new_recovered_session() {
     assert!(health.renew(old_session, ev()).is_err());
     assert_eq!(health.state(), HealthState::Protected);
 }
+
+#[tokio::test]
+async fn renewal_with_mismatched_witness_ips_trips() {
+    let health = HealthController::new(Duration::from_secs(5), None).unwrap();
+    let token = health.begin_activation().unwrap();
+    health.verify(token, ev()).unwrap();
+    let mut updates = health.subscribe();
+    let mut evidence = ev();
+    evidence.witnesses[1].exit_ip = "203.0.113.2".parse().unwrap();
+    assert!(health.renew(token, evidence).is_err());
+    updates.changed().await.unwrap();
+    assert_eq!(updates.state(), HealthState::Tripped);
+}
+
+#[tokio::test]
+async fn renewal_with_wrong_expected_ip_trips() {
+    let health =
+        HealthController::new(Duration::from_secs(5), Some("203.0.113.2".parse().unwrap()))
+            .unwrap();
+    let token = health.begin_activation().unwrap();
+    // Open with matching route evidence, then test a changed exit against the same expected address.
+    let mut initial = ev();
+    initial.witnesses[0].exit_ip = "203.0.113.2".parse().unwrap();
+    initial.witnesses[1].exit_ip = "203.0.113.2".parse().unwrap();
+    health.verify(token, initial).unwrap();
+    let mut updates = health.subscribe();
+    assert!(health.renew(token, ev()).is_err());
+    updates.changed().await.unwrap();
+    assert_eq!(updates.state(), HealthState::Tripped);
+}

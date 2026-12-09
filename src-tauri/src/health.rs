@@ -169,10 +169,10 @@ impl HealthController {
             && evidence.witnesses[0].https
             && evidence.witnesses[1].https
             && evidence.witnesses[0].provider != evidence.witnesses[1].provider
-            || evidence.witnesses[0].exit_ip != evidence.witnesses[1].exit_ip
-            || self
+            && evidence.witnesses[0].exit_ip == evidence.witnesses[1].exit_ip
+            && self
                 .expected_exit
-                .is_some_and(|ip| ip != evidence.witnesses[0].exit_ip);
+                .is_none_or(|ip| ip == evidence.witnesses[0].exit_ip);
         let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if s.generation != token.generation || s.state != HealthState::Protected {
             return Err("stale verification");
