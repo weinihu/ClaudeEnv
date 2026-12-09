@@ -1,0 +1,119 @@
+# Customer Deployment Completion Plan
+
+## Objective
+
+Deliver a Windows and macOS client for card activation, one-click SOCKS5 setup, Claude-only routing, fail-closed trip and recovery, and one-click removal of owned system state. Establish reproducible source builds and signed customer releases. Report platform gaps with evidence.
+
+## Approved product boundary
+
+- Protect Claude Code, Claude Desktop, and explicitly enrolled browsers. A protected browser sends all browser traffic through SOCKS5 while protection is active.
+- Keep unrelated applications on their ordinary network path.
+- Do not report a protected state until the OS guard, local bridge, SOCKS5 authentication, exit checks, and DNS checks pass.
+- Preserve the existing license server protocol where possible. Keep proxy credentials out of license requests and diagnostic logs.
+- A failed runtime, guard, health lease, or route check must block protected application egress until verified recovery.
+- Stop, crash, reboot, update, and uninstall paths must leave unrelated network state intact and restore only state owned by this product.
+
+## Execution and review cadence
+
+Complete each phase, inspect its code and evidence, then record a review before starting the next phase. A simulated protocol test cannot substitute for a real provider or OS integration test. A Windows result cannot substitute for a Mac result.
+
+## Phase 1: Windows identity containment feasibility
+
+**Deliverable:** A reversible, local-only proof that Claude Code, Claude Desktop, browser network processes, and their network-capable descendants can be assigned an enforceable Windows identity while unrelated processes retain direct networking.
+
+- [x] Build a temporary AppContainer launch harness without admin elevation or persistent machine firewall changes.
+- [x] Confirm the launched parent and a child process carry the same AppContainer identity.
+- [x] Check executable launch using a byte-identical copy of native Claude Code with a scoped ACL, sample project read/write access, loopback relay, direct IPv4/IPv6, system DNS, direct UDP DNS, and loopback UDP.
+- [x] Test that cleanup removes the temporary AppContainer profile and all test files.
+- [ ] Review the AppContainer and WFP approach against a real Windows customer workflow. If file permissions, Claude helpers, or loopback cannot be supported safely, record the blocker and evaluate a separate Windows logon identity with per-user filtering.
+
+**Review gate:** No product firewall rules are installed in this phase. Claude CLI startup and scoped sample-project access pass. Do not start Claude routing integration until a WFP proof permits the local relay while blocking every other protected-app network path.
+
+**Phase 1 Review: NETWORK GATE INCOMPLETE.** The temporary no-capability AppContainer blocked direct IPv4/IPv6 TCP, external UDP DNS, and system DNS. The parent and child shared the same AppContainer SID. A byte-identical copy of Claude Code returned version `2.1.218` after an explicit test-folder ACL. A sample project directory supported read/write after a separate ACL. The user's actual `.claude` profile was absent. The local HTTP relay TCP connection timed out, and a loopback UDP datagram reached the fixture. Temporary profile and files were removed. No firewall rules or loopback exemptions were installed. A signed Windows service and WFP prototype must prove an AppContainer-SID-scoped allow rule for TCP to the relay's loopback port and a block rule for every other TCP and UDP flow. If a scoped WFP rule cannot narrow the loopback exemption safely, Windows deployment remains blocked.
+
+## Phase 2: Shared SOCKS5 and health core
+
+**Deliverable:** A platform-neutral, tested SOCKS5 parser, secret storage contract, HTTP CONNECT bridge, health lease, and recovery state machine.
+
+- [ ] Pin runtime/toolchain versions and produce a clean source-only build.
+- [ ] Cover authenticated and unauthenticated SOCKS5, percent-encoded secrets, RFC length limits, IPv4/IPv6 proxy endpoints, remote DNS, refusal, timeout, bad authentication, DNS failure, and CONNECT errors.
+- [ ] Bind bridge listeners to loopback only and authenticate local clients.
+- [ ] Require two independent HTTPS exit witnesses, expected exit where supplied, DNS checks, and a renewable bounded health lease.
+- [ ] On trip, close established protected flows, stop the protected session, and preserve the restrictive OS policy until full revalidation succeeds.
+
+**Review gate:** Protocol fixtures pass, secrets do not appear in logs, and failure injection cannot release protected traffic.
+
+## Phase 3: Windows protected deployment
+
+**Deliverable:** Signed Windows installer and app that enrolls supported Claude applications, installs a privileged guard with explicit customer consent, deploys and restores in one click, and reports verifiable status.
+
+- [ ] Implement the identity mechanism accepted in Phase 1.
+- [ ] Integrate card activation and Windows non-exportable device key storage.
+- [ ] Enroll installed Claude Code, Claude Desktop, and supported browser installations. Show the full protected roster.
+- [ ] Install allow-to-loopback and deny-direct policies before protected app launch.
+- [ ] Verify direct TCP, UDP, IPv4, IPv6, DNS, DoH, QUIC, WebRTC, child processes, existing proxy settings, disconnect, service exit, reboot, recovery, and uninstall.
+- [ ] Verify one-click restore removes only product-owned rules, processes, profile changes, and temporary files.
+
+**Review gate:** Clean and preconfigured Windows 10 1809+ and Windows 11 systems pass. No unrelated app loses direct access.
+
+## Phase 4: macOS protected deployment
+
+**Deliverable:** Signed and notarized macOS app and Network Extension with equivalent activation, routing, trip, recovery, and restore behavior.
+
+- [ ] Port license signing and device binding to non-exportable Keychain/Secure Enclave keys as supported.
+- [ ] Build App Proxy or Transparent Proxy extension with explicit app rules for Claude CLI/Desktop and enrolled browsers.
+- [ ] Verify CLI and helper identity matching, TCP and UDP behavior, DNS, existing proxy settings, extension stop, logout, reboot, recovery, and uninstall on a real supported Mac.
+- [ ] Verify first-install approval, signed package, notarization, update and rollback.
+
+**Review gate:** Apple Silicon pilot passes on a real Mac before claiming platform support. Intel support stays unclaimed until independently built and verified.
+
+## Phase 5: Customer usability and compatibility
+
+**Deliverable:** One-click customer deployment and recovery for clean devices and common misconfigured devices.
+
+- [ ] Handle preexisting system proxy, PAC, browser proxy, environment proxy, VPN, firewall, DNS, and competing proxy processes with a conflict report.
+- [ ] Show proxy health, exit IP, country, DNS, WebRTC result, ISP/ASN lookup source and time, and unknown values without implying they are guarantees.
+- [ ] Never change system time zone or machine-wide settings without an explicit action and a restart-safe restore record.
+- [ ] Verify that license API outages, expired/revoked cards, and application update failure cannot accidentally open direct egress.
+- [ ] Test interrupted install, partial rollback, power loss, force quit, network adapter removal, reconnect, and app upgrade.
+
+**Review gate:** Each customer scenario has a recorded initial state, action, expected result, observed result, and restoration result.
+
+## Phase 6: GitHub source and release pipeline
+
+**Deliverable:** Reproducible Windows/macOS source repository, CI build matrix, signed release workflow, and customer-download Release assets.
+
+- [ ] Initialize a reviewed repository with secrets, local databases, screenshots, old binaries, and test scratch data excluded.
+- [ ] Add Windows and macOS CI builds, static checks, protocol tests, and artifact checksums.
+- [ ] Resolve licensing and provide exact corresponding source for bundled third-party binaries and all required notices.
+- [ ] Sign Windows installer with Authenticode and macOS package with Developer ID, hardened runtime, and notarization.
+- [ ] Publish versioned releases with SHA-256 manifest, release notes, supported OS list, upgrade/rollback instructions, and license files.
+
+**Review gate:** Release artifacts are built from a tagged commit and their signatures, hashes, source obligations, and install/restore flows are verified.
+
+## External requirements and acceptance blockers
+
+- A real, designated SOCKS5 endpoint with permission to use it for acceptance. Never use pasted production credentials in fixtures or reports.
+- A Windows test machine that can approve installation of a signed service and permits safe firewall tests. An administrator account is required for the product guard, though phase 1 harness is unprivileged.
+- A Mac with the required macOS version and Apple Developer ID/Network Extension entitlements for install and signing tests.
+- GitHub account authorization and repository names to create/push a remote and publish Releases.
+- Authenticode signing certificate for Windows and Apple Developer account for macOS signing/notarization.
+
+## Current status
+
+- Phase 1: AppContainer identity, Claude CLI startup using a scoped executable ACL, sample-project read/write, and external direct-network blocking are verified. The loopback TCP relay is unreachable and loopback UDP is reachable. An elevated WFP relay and deny proof is still required.
+- Phase 2: the current Windows preview passes local authenticated SOCKS5 and HTTP CONNECT fixtures. The new clean-source build script passes its local protocol/runtime/session suite. The real provider was unreachable in the last audit.
+- Phase 3: not complete. Existing preview only protects client-launched sessions.
+- Phase 4: not started. No Mac or Apple signing identity is present on this host.
+- Phase 5: partial local Windows checks exist. Clean VM, messy-device matrix, adapter removal, and restore-under-crash need real acceptance.
+- Phase 6: local Git initialized and source files separated from ignored binaries and test data. The GitHub CLI is not authenticated, and no signing certificates are present.
+
+## Phase 1 review
+
+The Phase 1 review is recorded in `docs/windows-isolation-phase-1-review-2026-12-09.md`. The AppContainer proof confirms direct TCP, direct UDP DNS, and system DNS are denied. A byte-identical Claude Code copy runs after a scoped ACL grant, and a sample project is readable and writable after its own grant. The loopback TCP bridge is unreachable and loopback UDP is reachable. Windows remains a release blocker until an elevated WFP proof isolates the relay port and blocks all other Claude egress.
+
+## Phase 2 local review
+
+`work/sales/Test-WindowsSource.ps1` completed successfully on the current Windows 11 x64 host. It verified SHA-256 for both pinned Mihomo archives, six Node licensing tests, the client source build, baseline routing checks, Mihomo startup/tunnel/shutdown/failure fixtures, managed Claude health-trip fixtures, local native Claude version invocation, server EXE UI/database behavior, and a fresh local demo-card activation and device bind. The UI activation integration was changed to keep its input/output streams open while the desktop form runs. The observed client ID matched the local SQLite binding, and the test revoked the card before exiting.
+
+This does not pass Phase 1's process isolation gate or establish real provider egress. The new Windows source build emits an internal standalone preview and local demo artifacts. Neither is an approved signed customer installer.

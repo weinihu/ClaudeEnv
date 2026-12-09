@@ -1,0 +1,102 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('claudeenv-acceptance-' + [Guid]::NewGuid().ToString('N'))
+$node = (Get-Command node.exe -ErrorAction Stop).Source
+$nodeVersion = (& $node --version).Trim()
+if ($nodeVersion -ne 'v24.16.0') {
+    throw "Node.js 24.16.0 is required. Found $nodeVersion."
+}
+
+New-Item -ItemType Directory -Path $testRoot | Out-Null
+
+function Invoke-CheckedProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+
+    & $Executable @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "Command failed with exit code $LASTEXITCODE."
+    }
+}
+
+try {
+    & (Join-Path $root 'Prepare-Source.ps1') -DownloadRuntime
+
+    $nodeTests = Get-ChildItem -LiteralPath $root -File -Filter '*.test.mjs' |
+        ForEach-Object { $_.FullName }
+    Invoke-CheckedProcess -Executable $node -Arguments (@('--test') + $nodeTests)
+
+    $activationScript = Join-Path $root 'client-activation.integration.mjs'
+    $activationScriptText = [IO.File]::ReadAllText($activationScript)
+    if (!$activationScriptText.Contains('client.stdin.write(issued.card') -or
+        !$activationScriptText.Contains('Displayed client ID does not match the database')) {
+        throw 'The local UI activation integration checks are missing.'
+    }
+
+    $clientPreview = Join-Path $testRoot 'ClaudeEnv-Preview.exe'
+    $clientTests = Join-Path $testRoot 'ClaudeEnv-ClientTests.exe'
+    Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build.ps1'),
+        '-StandaloneTrial', '-PrivateRuntimePreview', '-Output', $clientPreview, '-TestsOutput', $clientTests
+    )
+
+    $policy = Join-Path $root 'policy.json'
+    foreach ($mode in @('', 'standalone-core', 'private-runtime', 'managed-claude', 'native-claude-version')) {
+        $arguments = @($policy)
+        if ($mode) { $arguments += $mode }
+        Write-Host "Running Windows client mode $mode"
+        Invoke-CheckedProcess -Executable $clientTests -Arguments $arguments
+    }
+
+    $nodeLicense = Join-Path $root 'node-v24.16.0-LICENSE.txt'
+    $licenseServer = Join-Path $testRoot 'ClaudeEnv-LicenseServer.exe'
+    $adminTests = Join-Path $testRoot 'ClaudeEnv-AdminTests.exe'
+    Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build-admin.ps1'),
+        '-NodeLicense', $nodeLicense, '-Output', $licenseServer, '-TestsOutput', $adminTests
+    )
+
+    $adminTestData = Join-Path $testRoot 'admin-test'
+    Invoke-CheckedProcess -Executable $adminTests -Arguments @($adminTestData)
+
+    if (Get-Command signtool.exe -ErrorAction SilentlyContinue) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $licenseServer
+        if ($signature.Status -ne 'Valid') {
+            throw 'The temporary license server build has an invalid Authenticode signature.'
+        }
+    }
+
+    $portProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $portProbe.Start()
+    $demoPort = $portProbe.LocalEndpoint.Port
+    $portProbe.Stop()
+
+    $demoTests = Join-Path $testRoot 'ClaudeEnv-DemoClientTests.exe'
+    Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build.ps1'),
+        '-LocalDemo', '-DemoPort', $demoPort, '-Output', (Join-Path $testRoot 'ClaudeEnv-Demo.exe'),
+        '-TestsOutput', $demoTests
+    )
+
+    $activationRoot = Join-Path $testRoot 'activation'
+    New-Item -ItemType Directory -Path $activationRoot | Out-Null
+    foreach ($fileName in @('admin-worker.mjs', 'license.mjs', 'policy.json', 'client-activation.integration.mjs')) {
+        Copy-Item -LiteralPath (Join-Path $root $fileName) -Destination $activationRoot
+    }
+    Copy-Item -LiteralPath $demoTests -Destination (Join-Path $activationRoot 'client-activation-tests.exe')
+    Invoke-CheckedProcess -Executable $node -Arguments @(
+        (Join-Path $activationRoot 'client-activation.integration.mjs'), [string]$demoPort
+    )
+
+    Write-Host 'Windows source verification passed.'
+}
+finally {
+    if (Test-Path -LiteralPath $testRoot) {
+        Remove-Item -LiteralPath $testRoot -Recurse -Force
+    }
+}

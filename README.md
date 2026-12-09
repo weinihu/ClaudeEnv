@@ -1,0 +1,33 @@
+# ClaudeEnv deployment client
+
+ClaudeEnv currently contains a Windows .NET Framework client, a card licensing service, SOCKS5 routing prototypes, and a Windows isolation feasibility harness. The supported customer release is still the Clash-based Windows v2.4 build. The private Mihomo and managed Claude session are Windows-only v2.6 preview features.
+
+## Current protection boundary
+
+The released client sets the current user's proxy environment and Clash rules. The v2.6 preview routes and monitors Claude Code sessions launched by the preview, then terminates that managed process tree when its route health check trips. Neither build installs an operating-system per-application egress guard. A Claude process launched outside the managed session can still use its ordinary network path.
+
+The design calls for Claude Code, Claude Desktop, and customer-enrolled browsers to use the supplied SOCKS5 exit. A protected browser routes its full browser traffic through that exit while protection is active. Unrelated applications keep their normal direct route. The Windows guard and the macOS Network Extension have not passed platform integration acceptance, so the project does not claim complete per-application fail-closed protection yet.
+
+## Windows source build and local verification
+
+Requirements are Windows x64, Windows PowerShell, .NET Framework 4.8 compiler, and Node.js 24.16.0 x64. The Windows system compiler is used for the existing C# code. `Prepare-Source.ps1` checks the vendored build inputs and downloads the two official Mihomo v1.19.34 archives after SHA-256 verification. The pinned YamlDotNet assembly is MIT licensed and its license text is included.
+
+From the repository root:
+
+```powershell
+& .\work\sales\Prepare-Source.ps1 -DownloadRuntime
+& .\work\sales\Test-WindowsSource.ps1
+```
+
+The verification script builds a standalone private-runtime preview and a local demo client into a temporary folder, runs the client, SOCKS5, managed-session, licensing, admin UI, and activation checks, and removes its temporary artifacts when it finishes. It does not test a real provider unless the operator separately supplies a live test endpoint.
+
+## Current release state
+
+- Windows production customer executable: requires Clash Verge and is not a per-app guard.
+- Windows v2.6 preview: internal build, unsigned, and limited to client-managed Claude Code sessions.
+- macOS: no client or Network Extension implementation is present.
+- Provider acceptance: the previously tested static SOCKS5 address timed out at TCP. Authentication and exit identity remain unverified.
+- GitHub publishing: a local Git repository is initialized. GitHub CLI has no authenticated account on the build machine.
+- Signing: Authenticode and Apple Developer ID signing credentials are not present in the project.
+
+The product design, staged implementation plan, Windows isolation review, and dated system audit are under `docs/`.

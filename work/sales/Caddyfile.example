@@ -1,0 +1,12 @@
+license.your-domain.com {
+	@license_api {
+		method POST
+		path /v1/activate /v1/check /v1/proxy
+	}
+	handle @license_api {
+		reverse_proxy 127.0.0.1:9356
+	}
+	handle {
+		respond 404
+	}
+}

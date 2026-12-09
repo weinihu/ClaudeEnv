@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "domains": [
+    "claude.ai", "anthropic.com", "claude.com", "claudeusercontent.com",
+    "claude.app", "claudemcpcontent.com", "clau.de", "intercom.io",
+    "intercomcdn.com", "intercomassets.com", "intercom-messenger.com",
+    "us5.datadoghq.com", "browser-intake-us5-datadoghq.com", "r.stripe.com",
+    "us.sentry.io", "siftscience.com", "fcmtoken.googleapis.com",
+    "claudemcpclient.com", "servd-anthropic-website.b-cdn.net", "anthropic.auth0.com",
+    "anthropic-com.ghost.io", "anthropic.com.cdn.cloudflare.net", "claude.dev",
+    "claude.site", "claudeacademy.com", "claude.new", "ant.dev", "anthropic.team",
+    "antspace.dev", "chatbotclaude.com", "claudepages.dev", "claudestudio.com",
+    "hcaptcha.com", "challenges.cloudflare.com", "withpersona.com", "yoti.com",
+    "statsigapi.net", "usefathom.com",
+    "2026.ip138.com", "my.ip.cn", "ip.net.coffee"
+  ],
+  "cidrs": ["34.8.0.0/16", "160.79.104.0/21", "153.61.208.0/20", "153.61.224.0/22", "1.1.1.1/32"]
+}
