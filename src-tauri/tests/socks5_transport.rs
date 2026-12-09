@@ -1,7 +1,7 @@
 use claudeenv_core::socks5::parse_socks5_endpoint;
 use claudeenv_core::socks5_transport::{Socks5ConnectError, Socks5Destination, connect_socks5};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -105,6 +105,50 @@ async fn connects_with_rfc1929_auth_and_sends_destination_dns_to_the_proxy() {
 }
 
 #[tokio::test]
+async fn decodes_percent_encoded_credentials_before_rfc1929_authentication() {
+    let (proxy_address, server) = mock_socks5_server(|mut stream| {
+        let mut greeting = [0_u8; 3];
+        stream.read_exact(&mut greeting).unwrap();
+        assert_eq!(greeting, [5, 1, 2]);
+        stream.write_all(&[5, 2]).unwrap();
+
+        let mut auth_header = [0_u8; 2];
+        stream.read_exact(&mut auth_header).unwrap();
+        assert_eq!(auth_header, [1, 13]);
+        let mut username = [0_u8; 13];
+        stream.read_exact(&mut username).unwrap();
+        assert_eq!(&username, b"client@region");
+        let mut password_length = [0_u8; 1];
+        stream.read_exact(&mut password_length).unwrap();
+        assert_eq!(password_length, [10]);
+        let mut password = [0_u8; 10];
+        stream.read_exact(&mut password).unwrap();
+        assert_eq!(&password, b"p:@ss%word");
+        stream.write_all(&[1, 0]).unwrap();
+
+        read_socks5_request(&mut stream);
+        accept_ipv4_connection(&mut stream);
+    });
+    let endpoint = parse_socks5_endpoint(&format!(
+        "socks5://client%40region:p%3A%40ss%25word@{proxy_address}"
+    ))
+    .unwrap();
+
+    let result = connect_socks5(
+        &endpoint,
+        Socks5Destination::Domain {
+            host: "api.anthropic.com".to_owned(),
+            port: 443,
+        },
+        Duration::from_secs(2),
+    )
+    .await;
+
+    assert!(result.is_ok());
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn refuses_password_auth_when_the_proxy_does_not_select_it() {
     let (proxy_address, server) = mock_socks5_server(|mut stream| {
         let mut greeting = [0_u8; 3];
@@ -186,6 +230,36 @@ async fn keeps_an_unauthenticated_proxy_on_the_no_auth_method() {
 }
 
 #[tokio::test]
+async fn sends_ipv6_destinations_to_the_proxy_without_local_resolution() {
+    let (proxy_address, server) = mock_socks5_server(|mut stream| {
+        let mut greeting = [0_u8; 3];
+        stream.read_exact(&mut greeting).unwrap();
+        stream.write_all(&[5, 0]).unwrap();
+        let request = read_socks5_request(&mut stream);
+        let expected_address: Ipv6Addr = "2001:db8::53".parse().unwrap();
+        assert_eq!(request[3], 4);
+        assert_eq!(&request[4..20], &expected_address.octets());
+        assert_eq!(&request[20..22], &[1, 187]);
+        accept_ipv4_connection(&mut stream);
+    });
+    let endpoint = proxy_endpoint(proxy_address, false);
+    let destination_address = "2001:db8::53".parse().unwrap();
+
+    let result = connect_socks5(
+        &endpoint,
+        Socks5Destination::Ipv6 {
+            address: destination_address,
+            port: 443,
+        },
+        Duration::from_secs(2),
+    )
+    .await;
+
+    assert!(result.is_ok());
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn reports_the_proxy_reply_when_the_destination_cannot_be_reached() {
     let (proxy_address, server) = mock_socks5_server(|mut stream| {
         let mut greeting = [0_u8; 3];
@@ -207,6 +281,56 @@ async fn reports_the_proxy_reply_when_the_destination_cannot_be_reached() {
     .await;
 
     assert!(matches!(result, Err(Socks5ConnectError::ProxyRejected(5))));
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn rejects_malformed_connect_reply_headers() {
+    let (proxy_address, server) = mock_socks5_server(|mut stream| {
+        let mut greeting = [0_u8; 3];
+        stream.read_exact(&mut greeting).unwrap();
+        stream.write_all(&[5, 0]).unwrap();
+        read_socks5_request(&mut stream);
+        stream.write_all(&[5, 0, 1, 9]).unwrap();
+    });
+    let endpoint = proxy_endpoint(proxy_address, false);
+
+    let result = connect_socks5(
+        &endpoint,
+        Socks5Destination::Ipv4 {
+            address: Ipv4Addr::new(203, 0, 113, 25),
+            port: 443,
+        },
+        Duration::from_secs(2),
+    )
+    .await;
+
+    assert!(matches!(result, Err(Socks5ConnectError::InvalidResponse)));
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn rejects_truncated_connect_reply_addresses() {
+    let (proxy_address, server) = mock_socks5_server(|mut stream| {
+        let mut greeting = [0_u8; 3];
+        stream.read_exact(&mut greeting).unwrap();
+        stream.write_all(&[5, 0]).unwrap();
+        read_socks5_request(&mut stream);
+        stream.write_all(&[5, 0, 0, 1, 127, 0]).unwrap();
+    });
+    let endpoint = proxy_endpoint(proxy_address, false);
+
+    let result = connect_socks5(
+        &endpoint,
+        Socks5Destination::Ipv4 {
+            address: Ipv4Addr::new(203, 0, 113, 25),
+            port: 443,
+        },
+        Duration::from_secs(2),
+    )
+    .await;
+
+    assert!(matches!(result, Err(Socks5ConnectError::InvalidResponse)));
     server.join().unwrap();
 }
 
