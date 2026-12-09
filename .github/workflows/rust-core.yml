@@ -34,6 +34,7 @@ jobs:
 
       - name: Run SOCKS5 parser tests
         shell: pwsh
+        timeout-minutes: 5
         run: |
           $logPath = Join-Path $env:RUNNER_TEMP 'claudeenv-rust-core-test.log'
           cargo test --manifest-path src-tauri/Cargo.toml --locked -- --test-threads=1 2>&1 | Tee-Object -FilePath $logPath
