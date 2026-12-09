@@ -46,6 +46,15 @@ fn decodes_percent_encoded_username_and_password_as_utf8() {
 }
 
 #[test]
+fn preserves_additional_colons_in_the_password() {
+    let endpoint =
+        parse_socks5_endpoint("socks5://user:pass:with:colons@proxy.example:1080").unwrap();
+
+    assert_eq!(endpoint.username(), Some("user"));
+    assert_eq!(endpoint.password(), Some("pass:with:colons"));
+}
+
+#[test]
 fn parses_ipv6_proxy_hosts_without_brackets_in_the_host_value() {
     let endpoint = parse_socks5_endpoint("socks5://[2001:db8::17]:50101").unwrap();
 

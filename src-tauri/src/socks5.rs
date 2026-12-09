@@ -2,7 +2,7 @@ use percent_encoding::percent_decode_str;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use url::{Host, Url};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Socks5Host {
@@ -119,7 +119,8 @@ pub fn parse_socks5_endpoint(input: &str) -> Result<Socks5Endpoint, Socks5UrlErr
         return Err(Socks5UrlError::InvalidUrl);
     }
 
-    let url = Url::parse(input).map_err(|_| Socks5UrlError::InvalidUrl)?;
+    let (url_without_credentials, raw_user_info) = split_credentials(input)?;
+    let url = Url::parse(&url_without_credentials).map_err(|_| Socks5UrlError::InvalidUrl)?;
     if url.scheme() != "socks5" {
         return Err(Socks5UrlError::UnsupportedScheme);
     }
@@ -144,13 +145,15 @@ pub fn parse_socks5_endpoint(input: &str) -> Result<Socks5Endpoint, Socks5UrlErr
         return Err(Socks5UrlError::InvalidPort);
     }
 
-    let credentials = match raw_user_info(input)? {
+    let credentials = match raw_user_info {
         None => None,
         Some(raw_user_info) => {
             validate_percent_encoding(raw_user_info)?;
-            let username = decode_credential(url.username())?;
-            let password =
-                decode_credential(url.password().ok_or(Socks5UrlError::InvalidCredentials)?)?;
+            let (raw_username, raw_password) = raw_user_info
+                .split_once(':')
+                .ok_or(Socks5UrlError::InvalidCredentials)?;
+            let username = decode_credential(raw_username)?;
+            let password = decode_credential(raw_password)?;
             if username.is_empty() || password.is_empty() {
                 return Err(Socks5UrlError::InvalidCredentials);
             }
@@ -160,10 +163,7 @@ pub fn parse_socks5_endpoint(input: &str) -> Result<Socks5Endpoint, Socks5UrlErr
             if username.len() > 255 || password.len() > 255 {
                 return Err(Socks5UrlError::CredentialTooLong);
             }
-            Some(Socks5Credentials {
-                username: Zeroizing::new(username),
-                password: Zeroizing::new(password),
-            })
+            Some(Socks5Credentials { username, password })
         }
     };
 
@@ -174,21 +174,26 @@ pub fn parse_socks5_endpoint(input: &str) -> Result<Socks5Endpoint, Socks5UrlErr
     })
 }
 
-fn raw_user_info(input: &str) -> Result<Option<&str>, Socks5UrlError> {
-    let (_, after_scheme) = input.split_once("://").ok_or(Socks5UrlError::InvalidUrl)?;
+fn split_credentials(input: &str) -> Result<(String, Option<&str>), Socks5UrlError> {
+    let (scheme, after_scheme) = input.split_once("://").ok_or(Socks5UrlError::InvalidUrl)?;
     let authority_end = after_scheme
         .find(|character| matches!(character, '/' | '?' | '#'))
         .unwrap_or(after_scheme.len());
     let authority = &after_scheme[..authority_end];
+    let suffix = &after_scheme[authority_end..];
 
     match authority.rfind('@') {
-        None => Ok(None),
+        None => Ok((format!("{scheme}://{authority}{suffix}"), None)),
         Some(separator) => {
             let user_info = &authority[..separator];
             if user_info.contains('@') {
                 return Err(Socks5UrlError::InvalidCredentials);
             }
-            Ok(Some(user_info))
+            let host_and_port = &authority[separator + 1..];
+            Ok((
+                format!("{scheme}://{host_and_port}{suffix}"),
+                Some(user_info),
+            ))
         }
     }
 }
@@ -212,9 +217,36 @@ fn validate_percent_encoding(value: &str) -> Result<(), Socks5UrlError> {
     Ok(())
 }
 
-fn decode_credential(value: &str) -> Result<String, Socks5UrlError> {
-    percent_decode_str(value)
-        .decode_utf8()
-        .map(|value| value.into_owned())
-        .map_err(|_| Socks5UrlError::InvalidCredentialEncoding)
+fn decode_credential(value: &str) -> Result<Zeroizing<String>, Socks5UrlError> {
+    match String::from_utf8(percent_decode_str(value).collect()) {
+        Ok(value) => Ok(Zeroizing::new(value)),
+        Err(error) => {
+            let mut invalid_bytes = error.into_bytes();
+            invalid_bytes.zeroize();
+            Err(Socks5UrlError::InvalidCredentialEncoding)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Socks5UrlError, split_credentials};
+
+    #[test]
+    fn removes_raw_credentials_before_building_the_url_parser_input() {
+        let (url, credentials) =
+            split_credentials("socks5://user%40region:secret%3Apart@proxy.example:1080").unwrap();
+
+        assert_eq!(url, "socks5://proxy.example:1080");
+        assert_eq!(credentials, Some("user%40region:secret%3Apart"));
+        assert!(!url.contains("secret"));
+    }
+
+    #[test]
+    fn rejects_unescaped_at_signs_inside_credentials() {
+        assert_eq!(
+            split_credentials("socks5://user:pa@ss@proxy.example:1080"),
+            Err(Socks5UrlError::InvalidCredentials)
+        );
+    }
 }
