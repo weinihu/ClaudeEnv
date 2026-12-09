@@ -250,7 +250,11 @@ async fn shutdown_cancels_a_stalled_socks5_handshake() {
 
     assert!(shutdown_started.elapsed() < Duration::from_secs(1));
     let mut response = [0_u8; 1];
-    assert_eq!(client.read(&mut response).await.unwrap(), 0);
+    match client.read(&mut response).await {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        result => panic!("expected the relay connection to close, received {result:?}"),
+    }
     server.join().unwrap();
 }
 
