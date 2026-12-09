@@ -36,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           $logPath = Join-Path $env:RUNNER_TEMP 'claudeenv-rust-core-test.log'
-          cargo test --manifest-path src-tauri/Cargo.toml --locked *> $logPath
+          cargo test --manifest-path src-tauri/Cargo.toml --locked -- --test-threads=1 *> $logPath
           $testExitCode = $LASTEXITCODE
           Get-Content -LiteralPath $logPath
           if ($testExitCode -ne 0) {
