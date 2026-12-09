@@ -109,6 +109,13 @@ fn rejects_unsupported_or_incomplete_endpoints() {
 }
 
 #[test]
+fn rejects_hosts_that_become_invalid_when_normalized() {
+    let error = parse_socks5_endpoint("socks5://proxy%2Fadmin.example:1080").unwrap_err();
+
+    assert_eq!(error, claudeenv_core::socks5::Socks5UrlError::InvalidHost);
+}
+
+#[test]
 fn rejects_credentials_that_exceed_rfc_1929_byte_limits() {
     let username = "u".repeat(256);
     let password = "p".repeat(256);

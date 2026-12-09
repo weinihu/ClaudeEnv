@@ -29,6 +29,8 @@ The Rust core in `src-tauri/` currently validates SOCKS5 URLs, decodes UTF-8 per
 
 Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. This parser is one shared component. The desktop UI, SOCKS5 connector, health checks, and operating-system guards remain unimplemented.
 
+Native Rust tests on Windows also need the MSVC linker (`link.exe`) and Windows SDK, available through Visual Studio Build Tools' C++ workload. This development host does not have those tools, so the full Rust tests run in the GitHub Windows workflow.
+
 ## Current release state
 
 - Windows production customer executable: requires Clash Verge and is not a per-app guard.

@@ -35,6 +35,10 @@ Complete each phase, inspect its code and evidence, then record a review before 
 
 **Deliverable:** A platform-neutral, tested SOCKS5 parser, secret storage contract, HTTP CONNECT bridge, health lease, and recovery state machine.
 
+**Parser substep review (2026-12-10):** Windows CI review found two custom-scheme parsing differences. Commit `7f6e2a9` accepts both empty and `/` root paths, then uses `url::Host::parse` to normalize percent-encoded IDN hosts and numeric IPv4 values. Its Rust test suite and the full Windows source verification passed on hosted runners. A regression test rejecting percent-decoded host delimiters was then added. The follow-up CI run must pass before accepting the parser substep. The macOS Apple Silicon job is still queued. Local `cargo fmt --check` passed. Local `cargo check` could not link because this host has no MSVC `link.exe`.
+
+Four ways to provide the Windows linker were reviewed: install Visual Studio Build Tools with the C++ workload; switch to a GNU Rust target and install MinGW-w64; configure Clang/LLD together with the Windows SDK; or run the Windows job on a hosted Windows runner with MSVC already available. The hosted runner is the smallest change because the repository already needs Windows CI and it executes the full parser tests. Rust's platform guides describe the MSVC and GNU toolchain requirements, and Microsoft documents the C++ Build Tools workload. [MSVC target](https://doc.rust-lang.org/rustc/platform-support/windows-msvc.html) [GNU target](https://doc.rust-lang.org/rustc/platform-support/windows-gnu.html) [Visual Studio C++ workload](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2022) [Hosted Windows image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)
+
 - [ ] Pin runtime/toolchain versions and produce a clean source-only build.
 - [ ] Cover authenticated and unauthenticated SOCKS5, percent-encoded secrets, RFC length limits, IPv4/IPv6 proxy endpoints, remote DNS, refusal, timeout, bad authentication, DNS failure, and CONNECT errors.
 - [ ] Bind bridge listeners to loopback only and authenticate local clients.
@@ -103,7 +107,7 @@ Complete each phase, inspect its code and evidence, then record a review before 
 ## Current status
 
 - Phase 1: AppContainer identity, Claude CLI startup using a scoped executable ACL, sample-project read/write, and external direct-network blocking are verified. The loopback TCP relay is unreachable and loopback UDP is reachable. An elevated WFP relay and deny proof is still required.
-- Phase 2: the Windows source suite passes locally and on GitHub Actions. A pinned Rust 1.100.1 core now parses SOCKS5 URLs, percent-decodes UTF-8 credentials, enforces RFC 1929 byte limits, redacts credentials in debug output, and has Windows plus Apple Silicon CI. The Rust workflow still requires its first remote run before this subtask is accepted. The HTTP CONNECT bridge, SOCKS5 runtime connector, health lease, and dual-witness real upstream egress are not verified.
+- Phase 2: the Windows source suite passes locally and on GitHub Actions. A pinned Rust 1.100.1 core now parses SOCKS5 URLs, percent-decodes UTF-8 credentials, enforces RFC 1929 byte limits, redacts credentials in debug output, and has Windows CI coverage. The macOS Apple Silicon run for commit `7f6e2a9` is queued. The HTTP CONNECT bridge, SOCKS5 runtime connector, health lease, and dual-witness real upstream egress are not verified.
 - Phase 3: not complete. Existing preview only protects client-launched sessions.
 - Phase 4: not started. No Mac or Apple signing identity is present on this host.
 - Phase 5: partial local Windows checks exist. Clean VM, messy-device matrix, adapter removal, and restore-under-crash need real acceptance.
