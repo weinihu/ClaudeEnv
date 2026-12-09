@@ -41,15 +41,19 @@ Complete each phase, inspect its code and evidence, then record a review before 
 
 **HTTP CONNECT relay substep review (2026-12-10):** Added a loopback-only HTTP CONNECT relay with a per-instance random Basic credential, bounded request headers, CONNECT authority and Host validation, SOCKS5 upstream forwarding, active-session cancellation, and bounded shutdown. The first relay CI runs exposed an inherited nonblocking socket mode in the Windows fixture and a test race that closed the relay before the SOCKS5 handshake started. The fixture now explicitly restores blocking mode on accepted sockets, bounds its accept and read waits, and synchronizes the handshake test with the proxy fixture. Commit `6f7f991` passed the full Rust workflow on Windows and Apple Silicon. Its Windows source verification also passed. Independent relay review approved the implementation after shutdown bounds, Host validation, and auth whitespace cases were added. This review does not establish customer-app integration, health lease behavior, a real provider route, or OS-level fail-closed protection.
 
+**Health lease substep review (2026-12-10):** Added a generation-bound activation and recovery state machine, validation for sanitized SOCKS5/DNS and two-provider HTTPS exit observations, a monotonic expiring lease, immediate trip on expired or rejected runtime evidence, and cancellation of active relay tunnels when health leaves Protected. The tests cover evidence rejection, expected exit matching, renewal, expiry, stale generations, recovery, and live relay cancellation. Independent code review approved commit `f8256fc`. The cross-platform Rust workflow passed on Windows and Apple Silicon in run `48407283930`, and the Windows source verification passed in run `48407284142`. Evidence is supplied to this policy core as sanitized observations. The live witness client, actual SOCKS5/DNS probes, protected process stop, and OS-level egress guard remain follow-up work.
+
 Four ways to provide the Windows linker were reviewed: install Visual Studio Build Tools with the C++ workload; switch to a GNU Rust target and install MinGW-w64; configure Clang/LLD together with the Windows SDK; or run the Windows job on a hosted Windows runner with MSVC already available. The hosted runner is the smallest change because the repository already needs Windows CI and it executes the full parser tests. Rust's platform guides describe the MSVC and GNU toolchain requirements, and Microsoft documents the C++ Build Tools workload. [MSVC target](https://doc.rust-lang.org/rustc/platform-support/windows-msvc.html) [GNU target](https://doc.rust-lang.org/rustc/platform-support/windows-gnu.html) [Visual Studio C++ workload](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2022) [Hosted Windows image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)
 
 - [x] Pin the shared Rust toolchain and dependencies, and build the source-only core in Windows and macOS CI.
 - [x] Cover authenticated and unauthenticated SOCKS5, percent-encoded secrets, RFC length limits, IPv4/IPv6 endpoints and destinations, remote DNS, refusal, timeout, bad authentication, DNS failure, and malformed CONNECT replies.
 - [x] Bind the HTTP CONNECT bridge to loopback only, authenticate local clients with a random per-session credential, and verify shutdown closes active tunnels.
-- [ ] Require two independent HTTPS exit witnesses, expected exit where supplied, DNS checks, and a renewable bounded health lease.
-- [ ] On trip, close established protected flows, stop the protected session, and preserve the restrictive OS policy until full revalidation succeeds.
+- [x] Validate two distinct HTTPS witness observations, matching exit IPs, an optional expected exit IP, SOCKS5 success, DNS success, and a renewable bounded health lease.
+- [x] Trip health when a lease expires or runtime evidence fails, notify the relay, and close established relay tunnels.
+- [ ] Implement live SOCKS5, proxy-DNS, and HTTPS witness probes and feed their results into the health controller.
+- [ ] Stop the protected process tree on trip and preserve restrictive Windows/macOS OS policy until full revalidation succeeds.
 
-**Review gate:** Protocol fixtures pass, secrets do not appear in logs, and failure injection cannot release protected traffic.
+**Review gate:** The parser, transport, relay, and health lease fixtures pass on Windows and Apple Silicon. The local relay rejects unprotected state and closes active streams on trip. Application egress enforcement remains gated by the Windows and macOS OS integrations in Phases 3 and 4.
 
 ## Phase 3: Windows protected deployment
 
@@ -93,7 +97,7 @@ Four ways to provide the Windows linker were reviewed: install Visual Studio Bui
 
 - [x] Create the public GitHub source repository and exclude local secrets, databases, generated binaries, and test data from commits.
 - [x] Add Windows source, protocol, runtime, activation, and admin UI checks to CI.
-- [ ] Add macOS CI, release artifact checksums, and a signed release workflow.
+- [ ] Add macOS application build CI, release artifact checksums, and a signed release workflow.
 - [ ] Resolve licensing and provide exact corresponding source for bundled third-party binaries and all required notices.
 - [ ] Sign Windows installer with Authenticode and macOS package with Developer ID, hardened runtime, and notarization.
 - [ ] Publish versioned releases with SHA-256 manifest, release notes, supported OS list, upgrade/rollback instructions, and license files.
@@ -111,11 +115,11 @@ Four ways to provide the Windows linker were reviewed: install Visual Studio Bui
 ## Current status
 
 - Phase 1: AppContainer identity, Claude CLI startup using a scoped executable ACL, sample-project read/write, and external direct-network blocking are verified. The loopback TCP relay is unreachable and loopback UDP is reachable. An elevated WFP relay and deny proof is still required.
-- Phase 2: the pinned Rust 1.100.1 core parses SOCKS5 URLs, zeroizes stored credentials, implements the async SOCKS5 TCP connector, and provides an authenticated loopback HTTP CONNECT relay. Windows and Apple Silicon Rust CI and Windows source verification passed for commit `6f7f991`. Client integration, active-tunnel health lease, real-provider dual-witness egress, and network-level trip/recovery remain unverified.
+- Phase 2: the pinned Rust 1.100.1 core parses SOCKS5 URLs, zeroizes stored credentials, implements the async SOCKS5 TCP connector, and provides an authenticated loopback HTTP CONNECT relay with a generation-bound health lease. Windows and Apple Silicon Rust CI and Windows source verification passed for commit `f8256fc`. Client integration, live dual-witness egress checks, and network-level trip/recovery remain unverified.
 - Phase 3: not complete. Existing preview only protects client-launched sessions.
 - Phase 4: not started. No Mac or Apple signing identity is present on this host.
 - Phase 5: partial local Windows checks exist. Clean VM, messy-device matrix, adapter removal, and restore-under-crash need real acceptance.
-- Phase 6: public source repository `weinihu/ClaudeEnv` is active and the Windows CI run for commit `b50f4e4` passed. `THIRD_PARTY_NOTICES.md` records the bundled Windows component versions, license files, and Mihomo source-material hashes. The corresponding source bundle is not included yet. macOS CI, signed artifacts, checksums, and customer Releases remain incomplete.
+- Phase 6: public source repository `weinihu/ClaudeEnv` is active. Windows source verification and the Windows/macOS Rust core matrix passed for commit `f8256fc`. `THIRD_PARTY_NOTICES.md` records the bundled Windows component versions, license files, and Mihomo source-material hashes. The corresponding source bundle is not included yet. macOS application build CI, signed artifacts, checksums, and customer Releases remain incomplete.
 
 ## Phase 1 review
 
