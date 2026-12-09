@@ -64,7 +64,7 @@ internal static class AdminTests
         };
         using (var worker = Process.Start(start))
         {
-            var request = Encoding.UTF8.GetBytes("\uFEFF{\"action\":\"list\"}\n");
+            var request = Encoding.UTF8.GetBytes("\uFEFF\uFEFF{\"action\":\"list\"}\n");
             worker.StandardInput.BaseStream.Write(request, 0, request.Length);
             worker.StandardInput.BaseStream.Flush();
             var response = worker.StandardOutput.ReadLine();

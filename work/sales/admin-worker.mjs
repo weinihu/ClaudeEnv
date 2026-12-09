@@ -42,7 +42,7 @@ async function run({ action, id, note, port, card, oldCard, secret, reference })
 try {
   for await (const line of createInterface({ input: process.stdin })) {
     try {
-      const jsonLine = line.charCodeAt(0) === 0xfeff ? line.slice(1) : line;
+      const jsonLine = line.replace(/^\uFEFF+/, '');
       const result = await run(JSON.parse(jsonLine));
       process.stdout.write(JSON.stringify({ ok: true, ...result }) + '\n');
     } catch (error) {
