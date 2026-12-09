@@ -141,7 +141,7 @@ async fn run_listener(
     access_token: Arc<Zeroizing<String>>,
     connect_timeout: Duration,
     header_timeout: Duration,
-    mut health: HealthSubscription,
+    health: HealthSubscription,
     mut shutdown_receiver: oneshot::Receiver<()>,
 ) {
     let mut sessions = JoinSet::new();
