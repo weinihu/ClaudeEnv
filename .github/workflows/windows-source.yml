@@ -55,10 +55,12 @@ jobs:
           if ($interruptedExit -ne 87) { throw "Interrupted-run simulation returned unexpected exit code $interruptedExit." }
           $afterInterruption = @()
           if (Test-Path $recoveryDirectory) { $afterInterruption = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
-          $createdRecoveryState = @($afterInterruption | Where-Object { $before -notcontains $_ })
-          $removedRecoveryState = @($before | Where-Object { $afterInterruption -notcontains $_ })
+          $recoveryChanges = @(Compare-Object -ReferenceObject ([string[]]$before) -DifferenceObject ([string[]]$afterInterruption))
+          $createdRecoveryState = @($recoveryChanges | Where-Object { $_.SideIndicator -eq '=>' } | Select-Object -ExpandProperty InputObject)
+          $removedRecoveryState = @($recoveryChanges | Where-Object { $_.SideIndicator -eq '<=' } | Select-Object -ExpandProperty InputObject)
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Recovery state after simulated interruption. Before=[$($before -join ',')], after=[$($afterInterruption -join ',')], added=[$($createdRecoveryState -join ',')], removed=[$($removedRecoveryState -join ',')]"
           if ($createdRecoveryState.Count -ne 1 -or $removedRecoveryState.Count -ne 0) {
-            throw 'Interrupted-run simulation did not leave exactly one recovery record.'
+            throw "Interrupted-run simulation left an unexpected recovery state. Added=$($createdRecoveryState.Count), removed=$($removedRecoveryState.Count)."
           }
           & $proof --recover (Join-Path $recoveryDirectory $createdRecoveryState[0])
           if ($LASTEXITCODE -ne 0) { throw 'One-click recovery of interrupted WFP proof failed.' }
