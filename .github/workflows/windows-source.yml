@@ -65,8 +65,9 @@ jobs:
           if (Test-Path $recoveryDirectory) { $after = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
           if (Compare-Object $before $after) { Stop-WfpStage "Injected-exception cleanup changed recovery state. Before=[$($before -join ',')], after=[$($after -join ',')]." }
           Write-WfpStage 'Injected-exception cleanup restored the recovery directory.'
-          & $proof --run (Get-Location).Path --wfp --simulate-interruption-after-policy
+          $interruptionOutput = & $proof --run (Get-Location).Path --wfp --simulate-interruption-after-policy 2>&1
           $interruptedExit = $LASTEXITCODE
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Simulated interruption output. $($interruptionOutput -join ' | ')"
           if ($interruptedExit -ne 87) { Stop-WfpStage "Simulated hard interruption returned unexpected exit code $interruptedExit." }
           $afterInterruption = @()
           if (Test-Path $recoveryDirectory) { $afterInterruption = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
