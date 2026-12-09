@@ -161,6 +161,7 @@ async fn requires_one_host_header_matching_the_connect_authority() {
         "Host: api.anthropic.com:443\r\nHost: api.anthropic.com:443\r\n",
         "Host: other.example:443\r\n",
         "Host: malformed authority\r\n",
+        "Host: api.anthropic.com:443/path\r\n",
     ] {
         let mut client = tokio::net::TcpStream::connect(relay.local_addr())
             .await
@@ -174,6 +175,45 @@ async fn requires_one_host_header_matching_the_connect_authority() {
 
     assert!(listener.accept().is_err());
     relay.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn treats_host_names_as_case_insensitive_when_matching_connect_authority() {
+    let (proxy_address, server) = mock_socks5_server(|mut stream| {
+        let mut greeting = [0_u8; 3];
+        stream.read_exact(&mut greeting).unwrap();
+        stream.write_all(&[5, 0]).unwrap();
+        let mut request_header = [0_u8; 4];
+        stream.read_exact(&mut request_header).unwrap();
+        assert_eq!(request_header, [5, 1, 0, 3]);
+        let mut length = [0_u8; 1];
+        stream.read_exact(&mut length).unwrap();
+        let mut target = vec![0_u8; usize::from(length[0]) + 2];
+        stream.read_exact(&mut target).unwrap();
+        assert_eq!(&target[..usize::from(length[0])], b"api.anthropic.com");
+        stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+    });
+    let relay = HttpConnectRelay::start(
+        unauthenticated_endpoint(proxy_address),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+
+    let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+        .await
+        .unwrap();
+    let request = format!(
+        "CONNECT API.ANTHROPIC.COM:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n{}\r\n",
+        authorization_header(&relay)
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    let response = read_http_response(&mut client).await;
+
+    assert!(response.starts_with("HTTP/1.1 200 Connection Established\r\n"));
+    relay.shutdown().await.unwrap();
+    server.join().unwrap();
 }
 
 #[tokio::test]

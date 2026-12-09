@@ -391,10 +391,7 @@ fn parse_connect_destination(authority: &str) -> Result<Socks5Destination, Clien
 
     let url = Url::parse(&format!("socks5://{authority}"))
         .map_err(|_| ClientRequestError::InvalidRequest)?;
-    if url.query().is_some()
-        || url.fragment().is_some()
-        || !url.path().is_empty() && url.path() != "/"
-    {
+    if url.query().is_some() || url.fragment().is_some() || !url.path().is_empty() {
         return Err(ClientRequestError::InvalidRequest);
     }
 
