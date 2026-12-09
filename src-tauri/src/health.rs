@@ -1,78 +1,185 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::sync::watch;
-use tokio::time::Instant;
+use std::{
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep_until},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HealthState { Closed, Protected, Tripped }
-
+pub enum HealthState {
+    Closed,
+    Verifying,
+    Protected,
+    Tripped,
+    Recovering,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WitnessProvider {
+    ProviderA,
+    ProviderB,
+    ProviderC,
+}
+#[derive(Clone, Debug)]
+pub struct WitnessObservation {
+    pub provider: WitnessProvider,
+    pub https: bool,
+    pub exit_ip: IpAddr,
+}
 #[derive(Clone, Debug)]
 pub struct RouteEvidence {
     pub socks5_connect: bool,
     pub proxy_dns: bool,
-    pub witnesses: [(&'static str, &'static str); 2],
+    pub witnesses: [WitnessObservation; 2],
 }
-
-struct Inner { generation: u64, state: HealthState, expires: Option<Instant> }
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VerificationToken {
+    generation: u64,
+}
+struct Inner {
+    generation: u64,
+    state: HealthState,
+    expires: Option<Instant>,
+}
 #[derive(Clone)]
 pub struct HealthController {
     inner: Arc<Mutex<Inner>>,
     sender: watch::Sender<HealthState>,
     lease: Duration,
-    expected_exit: Option<String>,
+    expected_exit: Option<IpAddr>,
 }
 
 impl HealthController {
-    pub fn new(lease: Duration, expected_exit: Option<String>) -> Result<Self, &'static str> {
-        if lease.is_zero() { return Err("lease must be positive"); }
-        let (sender, receiver) = watch::channel(HealthState::Closed);
-        drop(receiver);
-        let controller = Self { inner: Arc::new(Mutex::new(Inner { generation: 0, state: HealthState::Closed, expires: None })), sender, lease, expected_exit };
-        let inner = Arc::clone(&controller.inner);
-        let sender = controller.sender.clone();
+    pub fn new(lease: Duration, expected_exit: Option<IpAddr>) -> Result<Self, &'static str> {
+        if lease.is_zero() {
+            return Err("lease must be positive");
+        }
+        let (sender, _) = watch::channel(HealthState::Closed);
+        let this = Self {
+            inner: Arc::new(Mutex::new(Inner {
+                generation: 0,
+                state: HealthState::Closed,
+                expires: None,
+            })),
+            sender,
+            lease,
+            expected_exit,
+        };
+        let inner = Arc::clone(&this.inner);
+        let sender = this.sender.clone();
+        let mut changes = this.sender.subscribe();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                let mut state = inner.lock().expect("health state poisoned");
-                if state.state == HealthState::Protected && state.expires.is_some_and(|end| Instant::now() >= end) {
-                    state.state = HealthState::Tripped;
-                    state.expires = None;
-                    let _ = sender.send(HealthState::Tripped);
+                let expiry = { inner.lock().unwrap_or_else(|e| e.into_inner()).expires };
+                if let Some(deadline) = expiry {
+                    tokio::select! { _ = sleep_until(deadline) => { let mut s = inner.lock().unwrap_or_else(|e| e.into_inner()); if s.expires == Some(deadline) && Instant::now() >= deadline { s.state = HealthState::Tripped; s.expires = None; s.generation = s.generation.wrapping_add(1); let _ = sender.send(HealthState::Tripped); } }, _ = changes.changed() => {} }
+                } else if changes.changed().await.is_err() {
+                    break;
                 }
             }
         });
-        Ok(controller)
+        Ok(this)
     }
-
-    pub fn subscribe(&self) -> watch::Receiver<HealthState> { self.sender.subscribe() }
-
-    pub fn deploy(&self, evidence: RouteEvidence) -> Result<(), &'static str> {
-        if !evidence.socks5_connect || !evidence.proxy_dns || evidence.witnesses[0].0 == evidence.witnesses[1].0 || evidence.witnesses[0].1 != evidence.witnesses[1].1 || self.expected_exit.as_deref().is_some_and(|expected| expected != evidence.witnesses[0].1) {
+    pub fn subscribe(&self) -> watch::Receiver<HealthState> {
+        self.sender.subscribe()
+    }
+    pub fn state(&self) -> HealthState {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).state
+    }
+    pub fn begin_activation(&self) -> Result<VerificationToken, &'static str> {
+        self.begin(HealthState::Closed, HealthState::Verifying)
+    }
+    pub fn begin_recovery(&self) -> Result<VerificationToken, &'static str> {
+        self.begin(HealthState::Tripped, HealthState::Recovering)
+    }
+    fn begin(&self, from: HealthState, to: HealthState) -> Result<VerificationToken, &'static str> {
+        let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if s.state != from {
+            return Err("invalid health transition");
+        }
+        s.generation = s.generation.wrapping_add(1);
+        s.state = to;
+        s.expires = None;
+        let token = VerificationToken {
+            generation: s.generation,
+        };
+        let _ = self.sender.send(to);
+        Ok(token)
+    }
+    pub fn verify(
+        &self,
+        token: VerificationToken,
+        evidence: RouteEvidence,
+    ) -> Result<(), &'static str> {
+        let valid = evidence.socks5_connect
+            && evidence.proxy_dns
+            && evidence.witnesses[0].https
+            && evidence.witnesses[1].https
+            && evidence.witnesses[0].provider != evidence.witnesses[1].provider
+            && evidence.witnesses[0].exit_ip == evidence.witnesses[1].exit_ip
+            && self
+                .expected_exit
+                .is_none_or(|ip| ip == evidence.witnesses[0].exit_ip);
+        let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if s.generation != token.generation
+            || !matches!(s.state, HealthState::Verifying | HealthState::Recovering)
+        {
+            return Err("stale verification");
+        }
+        if !valid {
+            s.state = if s.state == HealthState::Recovering {
+                HealthState::Tripped
+            } else {
+                HealthState::Closed
+            };
+            let _ = self.sender.send(s.state);
             return Err("route evidence rejected");
         }
-        let mut state = self.inner.lock().expect("health state poisoned");
-        if state.state == HealthState::Tripped {
-            state.generation = state.generation.wrapping_add(1);
-        }
-        state.state = HealthState::Protected;
-        state.expires = Some(Instant::now() + self.lease);
+        s.state = HealthState::Protected;
+        s.expires = Some(Instant::now() + self.lease);
         let _ = self.sender.send(HealthState::Protected);
         Ok(())
     }
-
-    pub fn renew(&self) -> Result<(), &'static str> {
-        let mut state = self.inner.lock().expect("health state poisoned");
-        if state.state != HealthState::Protected || state.expires.is_none_or(|end| Instant::now() >= end) { state.state = HealthState::Tripped; state.expires = None; let _ = self.sender.send(HealthState::Tripped); return Err("health lease is not renewable"); }
-        state.expires = Some(Instant::now() + self.lease);
+    pub fn renew(
+        &self,
+        token: VerificationToken,
+        evidence: RouteEvidence,
+    ) -> Result<(), &'static str> {
+        let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if s.generation != token.generation
+            || s.state != HealthState::Protected
+            || s.expires.is_none_or(|d| Instant::now() >= d)
+        {
+            return Err("health lease is not renewable");
+        };
+        drop(s);
+        if !evidence.socks5_connect
+            || !evidence.proxy_dns
+            || !evidence.witnesses[0].https
+            || !evidence.witnesses[1].https
+            || evidence.witnesses[0].provider == evidence.witnesses[1].provider
+            || evidence.witnesses[0].exit_ip != evidence.witnesses[1].exit_ip
+            || self
+                .expected_exit
+                .is_some_and(|ip| ip != evidence.witnesses[0].exit_ip)
+        {
+            return Err("route evidence rejected");
+        }
+        let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if s.generation != token.generation || s.state != HealthState::Protected {
+            return Err("stale verification");
+        };
+        s.expires = Some(Instant::now() + self.lease);
+        let _ = self.sender.send(HealthState::Protected);
         Ok(())
     }
-
     pub fn trip(&self) {
-        let mut state = self.inner.lock().expect("health state poisoned");
-        state.generation = state.generation.wrapping_add(1);
-        state.state = HealthState::Tripped;
-        state.expires = None;
+        let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        s.generation = s.generation.wrapping_add(1);
+        s.state = HealthState::Tripped;
+        s.expires = None;
         let _ = self.sender.send(HealthState::Tripped);
     }
 }
