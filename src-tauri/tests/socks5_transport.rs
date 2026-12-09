@@ -359,6 +359,31 @@ async fn closes_a_stalled_handshake_when_its_deadline_expires() {
 }
 
 #[tokio::test]
+async fn fails_closed_when_the_proxy_hostname_cannot_be_resolved() {
+    let endpoint = parse_socks5_endpoint(
+        "socks5://client:secret@claudeenv-test-proxy-does-not-exist.invalid:1080",
+    )
+    .unwrap();
+
+    let result = connect_socks5(
+        &endpoint,
+        Socks5Destination::Domain {
+            host: "api.anthropic.com".to_owned(),
+            port: 443,
+        },
+        Duration::from_millis(250),
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(Socks5ConnectError::ProxyDns)
+            | Err(Socks5ConnectError::TimedOut)
+            | Err(Socks5ConnectError::ProxyConnection)
+    ));
+}
+
+#[tokio::test]
 async fn rejects_zero_destination_ports_before_opening_a_proxy_connection() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
