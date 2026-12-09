@@ -28,6 +28,12 @@ fn mock_socks5_server(
     let address = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         handler(stream);
     });
     (address, worker)
