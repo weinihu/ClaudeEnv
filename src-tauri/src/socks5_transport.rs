@@ -294,6 +294,7 @@ async fn discard_exact(stream: &mut TcpStream, length: usize) -> Result<(), Sock
     stream
         .read_exact(&mut ignored)
         .await
+        .map(|_| ())
         .map_err(|_| Socks5ConnectError::InvalidResponse)
 }
 
