@@ -11,6 +11,17 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+macro_rules! bounded_test {
+    ($name:ident, $body:block) => {
+        #[tokio::test]
+        async fn $name() {
+            tokio::time::timeout(Duration::from_secs(20), async $body)
+                .await
+                .expect(concat!(stringify!($name), " exceeded the test deadline"));
+        }
+    };
+}
+
 fn verified_health() -> HealthController {
     let health = HealthController::new(Duration::from_secs(30), None).unwrap();
     let token = health.begin_activation().unwrap();
@@ -200,17 +211,6 @@ bounded_test! {
 }
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use url::Url;
-
-macro_rules! bounded_test {
-    ($name:ident, $body:block) => {
-        #[tokio::test]
-        async fn $name() {
-            tokio::time::timeout(Duration::from_secs(20), async $body)
-                .await
-                .expect(concat!(stringify!($name), " exceeded the test deadline"));
-        }
-    };
-}
 
 fn mock_socks5_server(
     handler: impl FnOnce(TcpStream) + Send + 'static,
