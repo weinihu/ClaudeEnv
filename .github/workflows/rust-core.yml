@@ -51,11 +51,14 @@ jobs:
           )
           $testExitCode = 0
           foreach ($relayTest in $relayTests) {
+            Write-Output "::notice title=Starting relay test::$relayTest"
+            Write-Output "::group::HTTP CONNECT case $relayTest"
             Write-Output "Starting HTTP CONNECT case $relayTest"
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Started HTTP CONNECT case $relayTest"
             cargo test --manifest-path src-tauri/Cargo.toml --locked --test socks5_http_connect $relayTest -- --exact --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
             $testExitCode = $LASTEXITCODE
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Finished HTTP CONNECT case $relayTest with exit code $testExitCode"
+            Write-Output '::endgroup::'
             if ($testExitCode -ne 0) { break }
           }
           if ($testExitCode -eq 0) {
