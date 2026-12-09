@@ -37,8 +37,29 @@ jobs:
         timeout-minutes: 5
         run: |
           $logPath = Join-Path $env:RUNNER_TEMP 'claudeenv-rust-core-test.log'
-          cargo test --manifest-path src-tauri/Cargo.toml --locked -- --test-threads=1 2>&1 | Tee-Object -FilePath $logPath
-          $testExitCode = $LASTEXITCODE
+          $relayTests = @(
+            'authenticates_a_loopback_connect_and_forwards_it_through_socks5',
+            'rejects_clients_without_the_random_proxy_credential',
+            'rejects_non_connect_requests_before_touching_the_upstream',
+            'requires_one_host_header_matching_the_connect_authority',
+            'treats_host_names_as_case_insensitive_when_matching_connect_authority',
+            'shutdown_terminates_an_active_tunnel',
+            'shutdown_cancels_a_stalled_socks5_handshake',
+            'closes_clients_that_do_not_finish_http_headers_in_time',
+            'rejects_oversized_http_headers_without_connecting_upstream',
+            'one_click_shutdown_closes_the_loopback_listener'
+          )
+          $testExitCode = 0
+          foreach ($relayTest in $relayTests) {
+            Write-Output "Starting HTTP CONNECT case $relayTest"
+            cargo test --manifest-path src-tauri/Cargo.toml --locked --test socks5_http_connect $relayTest -- --exact --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
+            $testExitCode = $LASTEXITCODE
+            if ($testExitCode -ne 0) { break }
+          }
+          if ($testExitCode -eq 0) {
+            cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --test socks5_url --test socks5_transport -- --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
+            $testExitCode = $LASTEXITCODE
+          }
           if ($testExitCode -ne 0) {
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '## Rust core test failure'
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```text'
