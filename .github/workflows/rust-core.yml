@@ -44,5 +44,8 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```text'
             Get-Content -LiteralPath $logPath -Tail 120 | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```'
+            $diagnostic = (Get-Content -LiteralPath $logPath -Tail 60) -join "`n"
+            $diagnostic = $diagnostic.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Rust core test diagnostics::$diagnostic"
           }
           exit $testExitCode
