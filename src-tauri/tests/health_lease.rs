@@ -49,7 +49,7 @@ async fn lease_expires_without_traffic() {
     let t = h.begin_activation().unwrap();
     h.verify(t, ev()).unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
-        while *rx.borrow() != HealthState::Tripped {
+        while rx.state() != HealthState::Tripped {
             rx.changed().await.unwrap();
         }
     })
