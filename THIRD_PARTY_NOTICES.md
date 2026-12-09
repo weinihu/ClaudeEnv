@@ -36,3 +36,7 @@ The shared Rust core locks these direct dependencies in `src-tauri/Cargo.lock`. 
 - [url 2.5.9](https://crates.io/crates/url/2.5.9)
 - [percent-encoding 2.3.2](https://crates.io/crates/percent-encoding/2.3.2)
 - [zeroize 1.9.2](https://crates.io/crates/zeroize/1.9.2)
+- [tokio 1.54.1](https://crates.io/crates/tokio/1.54.1)
+- [base64 0.23.1](https://crates.io/crates/base64/0.23.1)
+- [getrandom 0.4.4](https://crates.io/crates/getrandom/0.4.4)
+- [subtle 2.6.1](https://crates.io/crates/subtle/2.6.1)

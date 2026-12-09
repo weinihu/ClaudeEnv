@@ -7,7 +7,10 @@ publish = false
 
 [dependencies]
 percent-encoding = "=2.3.2"
-tokio = { version = "=1.54.1", features = ["io-util", "net", "rt", "time"] }
+base64 = "=0.23.1"
+getrandom = "=0.4.4"
+subtle = "=2.6.1"
+tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 url = "=2.5.9"
 zeroize = "=1.9.2"
 

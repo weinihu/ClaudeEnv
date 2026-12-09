@@ -1,0 +1,185 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use claudeenv_core::http_connect_relay::HttpConnectRelay;
+use claudeenv_core::socks5::parse_socks5_endpoint;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use url::Url;
+
+fn mock_socks5_server(
+    handler: impl FnOnce(TcpStream) + Send + 'static,
+) -> (SocketAddr, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        handler(stream);
+    });
+    (address, worker)
+}
+
+fn unauthenticated_endpoint(address: SocketAddr) -> Arc<claudeenv_core::socks5::Socks5Endpoint> {
+    Arc::new(parse_socks5_endpoint(&format!("socks5://{address}")).unwrap())
+}
+
+fn authorization_header(relay: &HttpConnectRelay) -> String {
+    let proxy_url = relay.proxy_url();
+    let parsed = Url::parse(proxy_url.as_str()).unwrap();
+    let credentials = format!("{}:{}", parsed.username(), parsed.password().unwrap());
+    format!(
+        "Proxy-Authorization: Basic {}\r\n",
+        STANDARD.encode(credentials)
+    )
+}
+
+async fn read_http_response(stream: &mut tokio::net::TcpStream) -> String {
+    let mut reader = BufReader::new(stream);
+    let mut response = String::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        response.push_str(&line);
+        if line == "\r\n" || line.is_empty() {
+            return response;
+        }
+    }
+}
+
+#[tokio::test]
+async fn authenticates_a_loopback_connect_and_forwards_it_through_socks5() {
+    let (proxy_address, server) = mock_socks5_server(|mut stream| {
+        let mut greeting = [0_u8; 3];
+        stream.read_exact(&mut greeting).unwrap();
+        assert_eq!(greeting, [5, 1, 0]);
+        stream.write_all(&[5, 0]).unwrap();
+
+        let mut request_header = [0_u8; 4];
+        stream.read_exact(&mut request_header).unwrap();
+        assert_eq!(request_header, [5, 1, 0, 3]);
+        let mut host_length = [0_u8; 1];
+        stream.read_exact(&mut host_length).unwrap();
+        let mut target = vec![0_u8; usize::from(host_length[0]) + 2];
+        stream.read_exact(&mut target).unwrap();
+        assert_eq!(&target[..usize::from(host_length[0])], b"api.anthropic.com");
+        assert_eq!(&target[target.len() - 2..], &[1, 187]);
+        stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+
+        let mut request_payload = [0_u8; 4];
+        stream.read_exact(&mut request_payload).unwrap();
+        assert_eq!(&request_payload, b"ping");
+        stream.write_all(b"pong").unwrap();
+    });
+    let relay = HttpConnectRelay::start(
+        unauthenticated_endpoint(proxy_address),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(relay.local_addr().ip(), Ipv4Addr::LOCALHOST);
+
+    let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+        .await
+        .unwrap();
+    let request = format!(
+        "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n{}\r\n",
+        authorization_header(&relay)
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    let response = read_http_response(&mut client).await;
+    assert!(response.starts_with("HTTP/1.1 200 Connection Established\r\n"));
+
+    client.write_all(b"ping").await.unwrap();
+    let mut reply = [0_u8; 4];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"pong");
+
+    relay.shutdown().await.unwrap();
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn rejects_clients_without_the_random_proxy_credential() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let relay = HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+        .await
+        .unwrap();
+    client
+        .write_all(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n")
+        .await
+        .unwrap();
+    let response = read_http_response(&mut client).await;
+
+    assert!(response.starts_with("HTTP/1.1 407 Proxy Authentication Required\r\n"));
+    assert!(listener.accept().is_err());
+    relay.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejects_non_connect_requests_before_touching_the_upstream() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let relay = HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+        .await
+        .unwrap();
+    let request = format!("GET / HTTP/1.1\r\n{}\r\n", authorization_header(&relay));
+    client.write_all(request.as_bytes()).await.unwrap();
+    let response = read_http_response(&mut client).await;
+
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+    assert!(listener.accept().is_err());
+    relay.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn closes_clients_that_do_not_finish_http_headers_in_time() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let relay =
+        HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_millis(100))
+            .await
+            .unwrap();
+
+    let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+        .await
+        .unwrap();
+    client
+        .write_all(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\n")
+        .await
+        .unwrap();
+    let response = read_http_response(&mut client).await;
+
+    assert!(response.starts_with("HTTP/1.1 408 Request Timeout\r\n"));
+    assert!(listener.accept().is_err());
+    relay.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn one_click_shutdown_closes_the_loopback_listener() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let relay = HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
+        .await
+        .unwrap();
+    let local_addr = relay.local_addr();
+
+    relay.shutdown().await.unwrap();
+
+    assert!(tokio::net::TcpStream::connect(local_addr).await.is_err());
+}
