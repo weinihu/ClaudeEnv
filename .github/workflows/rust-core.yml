@@ -52,13 +52,17 @@ jobs:
           $testExitCode = 0
           foreach ($relayTest in $relayTests) {
             Write-Output "Starting HTTP CONNECT case $relayTest"
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Started HTTP CONNECT case $relayTest"
             cargo test --manifest-path src-tauri/Cargo.toml --locked --test socks5_http_connect $relayTest -- --exact --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
             $testExitCode = $LASTEXITCODE
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Finished HTTP CONNECT case $relayTest with exit code $testExitCode"
             if ($testExitCode -ne 0) { break }
           }
           if ($testExitCode -eq 0) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Started SOCKS5 parser, transport, and library tests'
             cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --test socks5_url --test socks5_transport -- --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
             $testExitCode = $LASTEXITCODE
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Finished SOCKS5 parser and transport tests with exit code $testExitCode"
           }
           if ($testExitCode -ne 0) {
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '## Rust core test failure'
