@@ -41,6 +41,7 @@ fn mock_socks5_server(
                 Err(error) => panic!("mock SOCKS5 listener failed to accept: {error}"),
             }
         };
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
