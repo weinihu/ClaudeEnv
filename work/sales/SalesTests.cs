@@ -44,6 +44,11 @@ internal static class SalesTests
     private static void Run(string[] args)
     {
         if (ManagedClaudeSessionTests.RunFixture(args)) return;
+        if (args.Length == 1 && args[0] == "--windows-registry-proxy-environment")
+        {
+            TestWindowsRegistryProxyEnvironment();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--private-runtime-fixture-exit") return;
         if (args.Length == 1 && args[0] == "--private-runtime-fixture-wait")
         {
@@ -524,6 +529,54 @@ internal static class SalesTests
         catch (IOException) { persistFailed = true; }
         Check(persistFailed && persistFailureStore.Values.Count == 0,
             "a snapshot persistence failure leaves the environment untouched");
+    }
+
+    private static void TestWindowsRegistryProxyEnvironment()
+    {
+        const string rootPath = @"Software\ClaudeEnv\ProxyEnvironmentTests";
+        var path = rootPath + "\\" + Guid.NewGuid().ToString("N");
+        var store = (IUserProxyEnvironmentStore)Activator.CreateInstance(
+            typeof(RegistryUserProxyEnvironmentStore), BindingFlags.Instance | BindingFlags.NonPublic,
+            null, new object[] { path, false }, null);
+        var originalHttp = ProxyEnvironmentValue.StringValue("http://existing.invalid:8080",
+            (int)RegistryValueKind.ExpandString);
+        var originalHttps = ProxyEnvironmentValue.StringValue("http://secure-existing.invalid:8443");
+        ClaudeProxyEnvironmentState state = null;
+        try
+        {
+            store.Write(ClaudeProxyEnvironment.HttpProxy, originalHttp);
+            store.Write(ClaudeProxyEnvironment.HttpsProxy, originalHttps);
+            state = ClaudeProxyEnvironment.Apply(state, 19001, store, value => state = value);
+            Check(ClaudeProxyEnvironment.IsApplied(state, store),
+                "current-user registry accepts the managed loopback proxy values");
+            Check(store.Read(ClaudeProxyEnvironment.HttpProxy).Value == "http://127.0.0.1:19001" &&
+                store.Read(ClaudeProxyEnvironment.HttpsProxy).Value == "http://127.0.0.1:19001" &&
+                store.Read(ClaudeProxyEnvironment.NoProxy).Value.Contains("::1"),
+                "registry setup applies both proxy schemes and loopback bypasses");
+
+            var restored = ClaudeProxyEnvironment.Restore(state, store, value => state = value);
+            Check(restored.RestoredCount == 3 && restored.PreservedCount == 0 && state == null,
+                "registry restore clears the saved snapshot after restoring all owned values");
+            Check(store.Read(ClaudeProxyEnvironment.HttpProxy).SameAs(originalHttp) &&
+                store.Read(ClaudeProxyEnvironment.HttpsProxy).SameAs(originalHttps) &&
+                !store.Read(ClaudeProxyEnvironment.NoProxy).Exists,
+                "registry restore preserves original values, registry types, and missing values");
+            Console.WriteLine("WINDOWS_REGISTRY_PROXY_ENVIRONMENT=PASS");
+        }
+        finally
+        {
+            try
+            {
+                if (state != null) ClaudeProxyEnvironment.Restore(state, store, value => state = value);
+            }
+            finally
+            {
+                Registry.CurrentUser.DeleteSubKeyTree(path, false);
+                using (var parent = Registry.CurrentUser.OpenSubKey(rootPath, true))
+                    if (parent != null && parent.SubKeyCount == 0 && parent.ValueCount == 0)
+                        Registry.CurrentUser.DeleteSubKeyTree(rootPath, false);
+            }
+        }
     }
 
     private static void TestClashVergeLauncher()

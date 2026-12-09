@@ -232,9 +232,20 @@ internal static class ClaudeProxyEnvironment
 
 internal sealed class RegistryUserProxyEnvironmentStore : IUserProxyEnvironmentStore
 {
-    private const string EnvironmentPath = @"Environment";
+    private const string DefaultEnvironmentPath = @"Environment";
     private const uint WmSettingChange = 0x001A;
     private const uint SmtoAbortIfHung = 0x0002;
+    private readonly string environmentPath;
+    private readonly bool broadcastChanges;
+
+    internal RegistryUserProxyEnvironmentStore() : this(DefaultEnvironmentPath, true) { }
+
+    internal RegistryUserProxyEnvironmentStore(string environmentPath, bool broadcastChanges)
+    {
+        if (String.IsNullOrWhiteSpace(environmentPath)) throw new ArgumentException("注册表路径不能为空。", "environmentPath");
+        this.environmentPath = environmentPath;
+        this.broadcastChanges = broadcastChanges;
+    }
 
     [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
     private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, string lParam,
@@ -242,7 +253,7 @@ internal sealed class RegistryUserProxyEnvironmentStore : IUserProxyEnvironmentS
 
     public ProxyEnvironmentValue Read(string name)
     {
-        using (var key = Registry.CurrentUser.OpenSubKey(EnvironmentPath, false))
+        using (var key = Registry.CurrentUser.OpenSubKey(environmentPath, false))
         {
             if (key == null) return ProxyEnvironmentValue.Missing();
             var actualName = key.GetValueNames().FirstOrDefault(value =>
@@ -265,7 +276,7 @@ internal sealed class RegistryUserProxyEnvironmentStore : IUserProxyEnvironmentS
         if (value == null) throw new ArgumentNullException("value");
         if (!value.Exists)
         {
-            using (var existing = Registry.CurrentUser.OpenSubKey(EnvironmentPath, true))
+            using (var existing = Registry.CurrentUser.OpenSubKey(environmentPath, true))
                 if (existing != null) existing.DeleteValue(name, false);
             return;
         }
@@ -273,7 +284,7 @@ internal sealed class RegistryUserProxyEnvironmentStore : IUserProxyEnvironmentS
         var kind = (RegistryValueKind)value.Kind;
         if (kind != RegistryValueKind.String && kind != RegistryValueKind.ExpandString)
             throw new InvalidOperationException("不支持恢复 " + name + " 的注册表值类型。");
-        using (var key = Registry.CurrentUser.CreateSubKey(EnvironmentPath, true))
+        using (var key = Registry.CurrentUser.CreateSubKey(environmentPath, true))
         {
             if (key == null) throw new InvalidOperationException("无法打开当前用户环境变量注册表项。");
             key.SetValue(name, value.Value ?? "", kind);
@@ -282,6 +293,7 @@ internal sealed class RegistryUserProxyEnvironmentStore : IUserProxyEnvironmentS
 
     public void Broadcast()
     {
+        if (!broadcastChanges) return;
         IntPtr result;
         SendMessageTimeout(new IntPtr(0xffff), WmSettingChange, IntPtr.Zero, "Environment",
             SmtoAbortIfHung, 5000, out result);

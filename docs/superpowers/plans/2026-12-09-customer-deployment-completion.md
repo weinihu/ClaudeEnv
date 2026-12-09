@@ -99,7 +99,6 @@ Complete each phase, inspect its code and evidence, then record a review before 
 - A Mac with the required macOS version and Apple Developer ID/Network Extension entitlements for install and signing tests.
 - GitHub Release authorization for publishing customer downloads.
 - Authenticode signing certificate for Windows and Apple Developer account for macOS signing/notarization.
-- Decide whether Claude in a browser means protecting the whole enrolled browser process or routing only Claude sites through a dedicated browser profile or extension.
 
 ## Current status
 

@@ -53,6 +53,9 @@ try {
         Invoke-CheckedProcess -Executable $clientTests -Arguments $arguments
     }
 
+    Write-Host 'Running Windows client mode isolated-registry-environment'
+    Invoke-CheckedProcess -Executable $clientTests -Arguments @('--windows-registry-proxy-environment')
+
     if (Get-Command claude.exe -ErrorAction SilentlyContinue) {
         Write-Host 'Running Windows client mode native-claude-version'
         Invoke-CheckedProcess -Executable $clientTests -Arguments @($policy, 'native-claude-version')
