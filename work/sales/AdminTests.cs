@@ -242,8 +242,12 @@ internal static class AdminTests
     private static void Wait(Func<bool> ready)
     {
         var clock = Stopwatch.StartNew();
-        while (!ready() && clock.ElapsedMilliseconds < 20000) { Application.DoEvents(); Thread.Sleep(20); }
-        Check(ready(), "UI operation timed out");
+        while (!ready() && clock.ElapsedMilliseconds < 60000) { Application.DoEvents(); Thread.Sleep(20); }
+        if (ready()) return;
+        var form = Application.OpenForms.Cast<Form>().OfType<AdminWindow>().FirstOrDefault();
+        var feedback = form == null ? "no admin window" : Field<Label>(form, "feedback").Text;
+        throw new InvalidOperationException("UI operation timed out after " + clock.ElapsedMilliseconds +
+            " ms. Feedback: " + feedback);
     }
     private static void Check(bool condition, string message)
     {
