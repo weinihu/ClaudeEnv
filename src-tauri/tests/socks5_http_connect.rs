@@ -26,8 +26,21 @@ fn mock_socks5_server(
 ) -> (SocketAddr, thread::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
     let worker = thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
+        let accept_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let (stream, _) = loop {
+            match listener.accept() {
+                Ok(connection) => break connection,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < accept_deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("mock SOCKS5 listener failed to accept: {error}"),
+            }
+        };
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
@@ -283,9 +296,11 @@ bounded_test!(shutdown_terminates_an_active_tunnel, {
 });
 
 bounded_test!(shutdown_cancels_a_stalled_socks5_handshake, {
+    let (handshake_started_sender, handshake_started_receiver) = tokio::sync::oneshot::channel();
     let (proxy_address, server) = mock_socks5_server(|mut stream| {
         let mut greeting = [0_u8; 3];
         stream.read_exact(&mut greeting).unwrap();
+        let _ = handshake_started_sender.send(());
         let mut response = [0_u8; 2];
         let _ = stream.read_exact(&mut response);
     });
@@ -304,6 +319,10 @@ bounded_test!(shutdown_cancels_a_stalled_socks5_handshake, {
         authorization_header(&relay)
     );
     client.write_all(request.as_bytes()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), handshake_started_receiver)
+        .await
+        .expect("SOCKS5 handshake did not start")
+        .expect("SOCKS5 test server exited before handshake");
     let shutdown_started = std::time::Instant::now();
 
     relay.shutdown().await.unwrap();
