@@ -1,4 +1,4 @@
-# Antigravity review request
+# Independent code review request
 
 Review the current ClaudeEnv source and the Windows isolation phase review. Do not modify files. Return concrete findings with file and line references, ranked by severity.
 
@@ -14,6 +14,6 @@ Pay special attention to the Windows AppContainer results in `docs/windows-isola
 
 Review the repeatable Windows checks in `work/sales/Test-WindowsSource.ps1`, the pinned runtime and third-party licensing, the activation UI integration, and the GitHub Actions workflow. Identify missing failure cases, accidental claims of full app protection, source secrets or generated customer data, and release mistakes.
 
-Also review the shared Rust parser change in commit `7f6e2a9`, especially empty versus slash root paths, IDN normalization, numeric IPv4 normalization, percent-encoded credentials, and error paths that must not expose input. The Windows Rust CI passed. The Apple Silicon job is still queued, so do not report macOS parser validation as complete.
+Also review the current shared Rust SOCKS5 parser, transport, and HTTP CONNECT relay in `src-tauri/`, including root-path parsing, IDN and numeric IPv4 normalization, credential zeroization, CONNECT authority and Host validation, active-tunnel cancellation, bounded shutdown, and Windows/macOS portability. The Windows and Apple Silicon Rust CI matrix passed for commit `6f7f991`.
 
 Do not treat local fixture results as proof of a real SOCKS5 provider, Windows app-wide containment, macOS support, or a signed production release. The deliverable for this review is a written findings report only.

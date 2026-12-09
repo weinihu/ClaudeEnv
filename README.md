@@ -25,9 +25,9 @@ The verification script builds a standalone private-runtime preview and a local 
 
 ## Shared SOCKS5 parser core
 
-The Rust core in `src-tauri/` validates SOCKS5 URLs, zeroizes credential storage, checks RFC 1929 byte limits, and implements authenticated SOCKS5 TCP CONNECT with remote destination DNS, IPv4/IPv6 support, and a bounded setup deadline. Local fixtures cover authentication, rejection, DNS failure, and malformed replies. Pinned Rust 1.100.1 CI passed on Windows x64 and Apple Silicon for commit `01e3c88`.
+The Rust core in `src-tauri/` validates SOCKS5 URLs, zeroizes credential storage, checks RFC 1929 byte limits, and implements authenticated SOCKS5 TCP CONNECT with remote destination DNS, IPv4/IPv6 support, and a bounded setup deadline. An HTTP CONNECT relay binds only to `127.0.0.1`, requires a random per-session credential, forwards CONNECT through SOCKS5, and cancels active tunnels on shutdown. Fixtures cover authentication, DNS failure, malformed requests, and relay shutdown. Pinned Rust 1.100.1 CI and Windows source verification passed for commit `6f7f991`.
 
-Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. The connector is not yet integrated with a desktop UI or HTTP CONNECT relay. Active tunnel health monitoring and Windows/macOS per-application guards remain unimplemented.
+Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. The relay and connector are not yet integrated with a desktop UI or card activation flow. Active tunnel health monitoring and Windows/macOS per-application guards remain unimplemented.
 
 Native Rust tests on Windows also need the MSVC linker (`link.exe`) and Windows SDK, available through Visual Studio Build Tools' C++ workload. This development host does not have those tools, so the full Rust tests run in the GitHub Windows workflow.
 
@@ -35,7 +35,7 @@ Native Rust tests on Windows also need the MSVC linker (`link.exe`) and Windows 
 
 - Windows production customer executable: requires Clash Verge and is not a per-app guard.
 - Windows v2.6 preview: internal build, unsigned, and limited to client-managed Claude Code sessions.
-- macOS: the shared Rust SOCKS5 parser is tested in CI on Apple Silicon, but no customer client or Network Extension implementation is present.
+- macOS: the shared Rust parser, SOCKS5 transport, and loopback relay pass CI on Apple Silicon, but no customer client or Network Extension implementation is present.
 - Provider acceptance: the previously tested static SOCKS5 address timed out at TCP. Authentication and exit identity remain unverified.
 - GitHub publishing: the public source repository and Windows CI are active. No customer Release has been published, and GitHub CLI has no authenticated account on the build machine.
 - Signing: Authenticode and Apple Developer ID signing credentials are not present in the project.
