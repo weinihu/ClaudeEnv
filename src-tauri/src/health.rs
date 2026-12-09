@@ -51,6 +51,7 @@ pub struct HealthController {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
+#[derive(Clone)]
 pub struct HealthSubscription {
     receiver: watch::Receiver<HealthState>,
 }

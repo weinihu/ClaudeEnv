@@ -45,6 +45,9 @@ jobs:
             'treats_host_names_as_case_insensitive_when_matching_connect_authority',
             'shutdown_terminates_an_active_tunnel',
             'shutdown_cancels_a_stalled_socks5_handshake',
+            'renewal_keeps_an_active_connect_tunnel_open',
+            'trip_closes_an_active_connect_tunnel',
+            'rejected_runtime_renewal_closes_an_active_connect_tunnel',
             'closes_clients_that_do_not_finish_http_headers_in_time',
             'rejects_oversized_http_headers_without_connecting_upstream',
             'one_click_shutdown_closes_the_loopback_listener'
@@ -60,6 +63,12 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Finished HTTP CONNECT case $relayTest with exit code $testExitCode"
             Write-Output '::endgroup::'
             if ($testExitCode -ne 0) { break }
+          }
+          if ($testExitCode -eq 0) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Started shared health lease tests'
+            cargo test --manifest-path src-tauri/Cargo.toml --locked --test health_lease -- --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
+            $testExitCode = $LASTEXITCODE
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Finished shared health lease tests with exit code $testExitCode"
           }
           if ($testExitCode -eq 0) {
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Started SOCKS5 parser, transport, and library tests'
