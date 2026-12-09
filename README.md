@@ -25,9 +25,9 @@ The verification script builds a standalone private-runtime preview and a local 
 
 ## Shared SOCKS5 parser core
 
-The Rust core in `src-tauri/` currently validates SOCKS5 URLs, decodes UTF-8 percent-encoded credentials, checks RFC 1929 credential byte lengths, and keeps credentials out of debug output. It runs under pinned Rust 1.100.1 on Windows x64 and the GitHub macOS Apple Silicon runner.
+The Rust core in `src-tauri/` validates SOCKS5 URLs, zeroizes credential storage, checks RFC 1929 byte limits, and implements authenticated SOCKS5 TCP CONNECT with remote destination DNS, IPv4/IPv6 support, and a bounded setup deadline. Local fixtures cover authentication, rejection, DNS failure, and malformed replies. Pinned Rust 1.100.1 CI passed on Windows x64 and Apple Silicon for commit `01e3c88`.
 
-Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. This parser is one shared component. The desktop UI, SOCKS5 connector, health checks, and operating-system guards remain unimplemented.
+Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. The connector is not yet integrated with a desktop UI or HTTP CONNECT relay. Active tunnel health monitoring and Windows/macOS per-application guards remain unimplemented.
 
 Native Rust tests on Windows also need the MSVC linker (`link.exe`) and Windows SDK, available through Visual Studio Build Tools' C++ workload. This development host does not have those tools, so the full Rust tests run in the GitHub Windows workflow.
 
