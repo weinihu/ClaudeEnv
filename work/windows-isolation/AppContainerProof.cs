@@ -174,8 +174,8 @@ internal static class AppContainerProof
                 ApplyPolicy(wfpSession.Handle, Guid.NewGuid(), appContainerSid, tcpPort);
                 if (injectFailureAfterPolicy)
                     throw new InvalidOperationException("Injected cleanup failure after dynamic filters and exemption were installed.");
-                if (simulateInterruptionAfterPolicy && !TerminateProcess(GetCurrentProcess(), 87))
-                    throw new InvalidOperationException("Could not simulate an interrupted run. Error " + Marshal.GetLastWin32Error());
+                if (simulateInterruptionAfterPolicy)
+                    ExitProcess(87);
             }
             Console.WriteLine("Starting restricted process...");
 
@@ -1221,6 +1221,9 @@ internal static class AppContainerProof
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    [DllImport("kernel32.dll")]
+    private static extern void ExitProcess(uint exitCode);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
