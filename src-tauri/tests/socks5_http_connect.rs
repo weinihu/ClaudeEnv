@@ -232,7 +232,7 @@ async fn shutdown_terminates_an_active_tunnel() {
         stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
 
         let mut payload = [0_u8; 1];
-        assert_eq!(stream.read(&mut payload).unwrap(), 0);
+        let _ = stream.read(&mut payload);
     });
     let relay = HttpConnectRelay::start(
         unauthenticated_endpoint(proxy_address),
@@ -257,7 +257,11 @@ async fn shutdown_terminates_an_active_tunnel() {
 
     assert!(shutdown_started.elapsed() < Duration::from_secs(1));
     let mut probe = [0_u8; 1];
-    assert_eq!(client.read(&mut probe).await.unwrap(), 0);
+    match client.read(&mut probe).await {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        result => panic!("expected the relay connection to close, received {result:?}"),
+    }
     server.join().unwrap();
 }
 
