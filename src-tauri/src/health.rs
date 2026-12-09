@@ -74,7 +74,7 @@ impl HealthController {
             loop {
                 let expiry = { inner.lock().unwrap_or_else(|e| e.into_inner()).expires };
                 if let Some(deadline) = expiry {
-                    tokio::select! { _ = sleep_until(deadline) => { let mut s = inner.lock().unwrap_or_else(|e| e.into_inner()); if s.expires == Some(deadline) && Instant::now() >= deadline { s.state = HealthState::Tripped; s.expires = None; s.generation = s.generation.wrapping_add(1); let _ = sender.send(HealthState::Tripped); } }, _ = changes.changed() => {} }
+                    tokio::select! { _ = sleep_until(deadline) => { let mut s = inner.lock().unwrap_or_else(|e| e.into_inner()); if s.expires == Some(deadline) && Instant::now() >= deadline { s.state = HealthState::Tripped; s.expires = None; s.generation = s.generation.wrapping_add(1); sender.send_replace(HealthState::Tripped); } }, _ = changes.changed() => {} }
                 } else if changes.changed().await.is_err() {
                     break;
                 }
@@ -105,7 +105,7 @@ impl HealthController {
         let token = VerificationToken {
             generation: s.generation,
         };
-        let _ = self.sender.send(to);
+        self.sender.send_replace(to);
         Ok(token)
     }
     pub fn verify(
@@ -134,12 +134,12 @@ impl HealthController {
             } else {
                 HealthState::Closed
             };
-            let _ = self.sender.send(s.state);
+            self.sender.send_replace(s.state);
             return Err("route evidence rejected");
         }
         s.state = HealthState::Protected;
         s.expires = Some(Instant::now() + self.lease);
-        let _ = self.sender.send(HealthState::Protected);
+        self.sender.send_replace(HealthState::Protected);
         Ok(())
     }
     pub fn renew(
@@ -172,7 +172,7 @@ impl HealthController {
             return Err("stale verification");
         };
         s.expires = Some(Instant::now() + self.lease);
-        let _ = self.sender.send(HealthState::Protected);
+        self.sender.send_replace(HealthState::Protected);
         Ok(())
     }
     pub fn trip(&self) {
@@ -180,6 +180,6 @@ impl HealthController {
         s.generation = s.generation.wrapping_add(1);
         s.state = HealthState::Tripped;
         s.expires = None;
-        let _ = self.sender.send(HealthState::Tripped);
+        self.sender.send_replace(HealthState::Tripped);
     }
 }
