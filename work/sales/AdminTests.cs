@@ -279,7 +279,12 @@ internal static class AdminTests
             };
             timer.Start();
             button.PerformClick();
-            Check(submitted, "card editor accepted input for " + button.Name);
+            var cards = Field<ListView>(parent, "cards");
+            var forms = String.Join(", ", Application.OpenForms.Cast<Form>()
+                .Select(form => form.Text + " [visible=" + form.Visible + ", modal=" + form.Modal + "]"));
+            Check(submitted, "card editor accepted input for " + button.Name + ". Enabled=" + button.Enabled +
+                ", selected=" + cards.SelectedItems.Count + ", rows=" + cards.Items.Count + ", feedback=" +
+                Field<Label>(parent, "feedback").Text + ", forms=" + forms);
         }
     }
 
