@@ -1,5 +1,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use claudeenv_core::health::{
+    HealthController, RouteEvidence, WitnessObservation, WitnessProvider,
+};
 use claudeenv_core::http_connect_relay::HttpConnectRelay;
 use claudeenv_core::socks5::parse_socks5_endpoint;
 use std::io::{Read, Write};
@@ -7,6 +10,33 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+
+fn verified_health() -> tokio::sync::watch::Receiver<claudeenv_core::health::HealthState> {
+    let health = HealthController::new(Duration::from_secs(30), None).unwrap();
+    let token = health.begin_activation().unwrap();
+    health
+        .verify(
+            token,
+            RouteEvidence {
+                socks5_connect: true,
+                proxy_dns: true,
+                witnesses: [
+                    WitnessObservation {
+                        provider: WitnessProvider::ProviderA,
+                        https: true,
+                        exit_ip: "203.0.113.1".parse().unwrap(),
+                    },
+                    WitnessObservation {
+                        provider: WitnessProvider::ProviderB,
+                        https: true,
+                        exit_ip: "203.0.113.1".parse().unwrap(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+    health.subscribe()
+}
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use url::Url;
 
@@ -106,6 +136,7 @@ bounded_test!(
             stream.write_all(b"pong").unwrap();
         });
         let relay = HttpConnectRelay::start(
+            verified_health(),
             unauthenticated_endpoint(proxy_address),
             Duration::from_secs(2),
             Duration::from_secs(2),
@@ -139,9 +170,14 @@ bounded_test!(rejects_clients_without_the_random_proxy_credential, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
-    let relay = HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
-        .await
-        .unwrap();
+    let relay = HttpConnectRelay::start(
+        verified_health(),
+        endpoint,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
 
     let mut client = tokio::net::TcpStream::connect(relay.local_addr())
         .await
@@ -161,9 +197,14 @@ bounded_test!(rejects_non_connect_requests_before_touching_the_upstream, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
-    let relay = HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
-        .await
-        .unwrap();
+    let relay = HttpConnectRelay::start(
+        verified_health(),
+        endpoint,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
 
     let mut client = tokio::net::TcpStream::connect(relay.local_addr())
         .await
@@ -181,9 +222,14 @@ bounded_test!(requires_one_host_header_matching_the_connect_authority, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
-    let relay = HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
-        .await
-        .unwrap();
+    let relay = HttpConnectRelay::start(
+        verified_health(),
+        endpoint,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
     let authorization = authorization_header(&relay);
 
     for host_headers in [
@@ -225,6 +271,7 @@ bounded_test!(
             stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
         });
         let relay = HttpConnectRelay::start(
+            verified_health(),
             unauthenticated_endpoint(proxy_address),
             Duration::from_secs(2),
             Duration::from_secs(2),
@@ -266,6 +313,7 @@ bounded_test!(shutdown_terminates_an_active_tunnel, {
         let _ = stream.read(&mut payload);
     });
     let relay = HttpConnectRelay::start(
+        verified_health(),
         unauthenticated_endpoint(proxy_address),
         Duration::from_secs(2),
         Duration::from_secs(2),
@@ -306,6 +354,7 @@ bounded_test!(shutdown_cancels_a_stalled_socks5_handshake, {
         let _ = stream.read_exact(&mut response);
     });
     let relay = HttpConnectRelay::start(
+        verified_health(),
         unauthenticated_endpoint(proxy_address),
         Duration::from_secs(10),
         Duration::from_secs(2),
@@ -342,10 +391,14 @@ bounded_test!(closes_clients_that_do_not_finish_http_headers_in_time, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
-    let relay =
-        HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_millis(100))
-            .await
-            .unwrap();
+    let relay = HttpConnectRelay::start(
+        verified_health(),
+        endpoint,
+        Duration::from_secs(2),
+        Duration::from_millis(100),
+    )
+    .await
+    .unwrap();
 
     let mut client = tokio::net::TcpStream::connect(relay.local_addr())
         .await
@@ -367,10 +420,14 @@ bounded_test!(
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
-        let relay =
-            HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
-                .await
-                .unwrap();
+        let relay = HttpConnectRelay::start(
+            verified_health(),
+            endpoint,
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
 
         let mut client = tokio::net::TcpStream::connect(relay.local_addr())
             .await
@@ -389,9 +446,14 @@ bounded_test!(
 bounded_test!(one_click_shutdown_closes_the_loopback_listener, {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
-    let relay = HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
-        .await
-        .unwrap();
+    let relay = HttpConnectRelay::start(
+        verified_health(),
+        endpoint,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
     let local_addr = relay.local_addr();
 
     relay.shutdown().await.unwrap();

@@ -43,12 +43,12 @@ struct Inner {
     state: HealthState,
     expires: Option<Instant>,
 }
-#[derive(Clone)]
 pub struct HealthController {
     inner: Arc<Mutex<Inner>>,
     sender: watch::Sender<HealthState>,
     lease: Duration,
     expected_exit: Option<IpAddr>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl HealthController {
@@ -57,6 +57,7 @@ impl HealthController {
             return Err("lease must be positive");
         }
         let (sender, _) = watch::channel(HealthState::Closed);
+        let (shutdown, mut shutdown_rx) = tokio::sync::oneshot::channel();
         let this = Self {
             inner: Arc::new(Mutex::new(Inner {
                 generation: 0,
@@ -66,6 +67,7 @@ impl HealthController {
             sender,
             lease,
             expected_exit,
+            shutdown: Some(shutdown),
         };
         let inner = Arc::clone(&this.inner);
         let sender = this.sender.clone();
@@ -74,9 +76,9 @@ impl HealthController {
             loop {
                 let expiry = { inner.lock().unwrap_or_else(|e| e.into_inner()).expires };
                 if let Some(deadline) = expiry {
-                    tokio::select! { _ = sleep_until(deadline) => { let mut s = inner.lock().unwrap_or_else(|e| e.into_inner()); if s.expires == Some(deadline) && Instant::now() >= deadline { s.state = HealthState::Tripped; s.expires = None; s.generation = s.generation.wrapping_add(1); sender.send_replace(HealthState::Tripped); } }, _ = changes.changed() => {} }
-                } else if changes.changed().await.is_err() {
-                    break;
+                    tokio::select! { _ = &mut shutdown_rx => break, _ = sleep_until(deadline) => { let mut s = inner.lock().unwrap_or_else(|e| e.into_inner()); if s.expires == Some(deadline) && Instant::now() >= deadline { s.state = HealthState::Tripped; s.expires = None; s.generation = s.generation.wrapping_add(1); sender.send_replace(HealthState::Tripped); } }, _ = changes.changed() => {} }
+                } else {
+                    tokio::select! { _ = &mut shutdown_rx => break, changed = changes.changed() => if changed.is_err() { break; } }
                 }
             }
         });
@@ -181,5 +183,13 @@ impl HealthController {
         s.state = HealthState::Tripped;
         s.expires = None;
         self.sender.send_replace(HealthState::Tripped);
+    }
+}
+
+impl Drop for HealthController {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
     }
 }

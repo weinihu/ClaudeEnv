@@ -1,3 +1,4 @@
+use crate::health::HealthState;
 use crate::socks5::Socks5Endpoint;
 use crate::socks5_transport::{Socks5ConnectError, Socks5Destination, connect_socks5};
 use base64::Engine;
@@ -10,6 +11,7 @@ use subtle::ConstantTimeEq;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, timeout_at};
 use url::{Host, Url};
@@ -50,6 +52,7 @@ impl std::error::Error for HttpConnectRelayError {}
 
 impl HttpConnectRelay {
     pub async fn start(
+        health: watch::Receiver<HealthState>,
         endpoint: Arc<Socks5Endpoint>,
         connect_timeout: Duration,
         header_timeout: Duration,
@@ -77,6 +80,7 @@ impl HttpConnectRelay {
             Arc::new(access_token.clone()),
             connect_timeout,
             header_timeout,
+            health,
             shutdown_receiver,
         ));
 
@@ -138,6 +142,7 @@ async fn run_listener(
     access_token: Arc<Zeroizing<String>>,
     connect_timeout: Duration,
     header_timeout: Duration,
+    mut health: watch::Receiver<HealthState>,
     mut shutdown_receiver: oneshot::Receiver<()>,
 ) {
     let mut sessions = JoinSet::new();
@@ -152,6 +157,7 @@ async fn run_listener(
                     drop(client);
                     continue;
                 }
+                if *health.borrow() != HealthState::Protected { drop(client); continue; }
                 if sessions.len() >= MAX_ACTIVE_SESSIONS {
                     drop(client);
                     continue;
@@ -159,8 +165,9 @@ async fn run_listener(
 
                 let endpoint = Arc::clone(&endpoint);
                 let access_token = Arc::clone(&access_token);
+                let session_health = health.clone();
                 sessions.spawn(async move {
-                    serve_client(client, endpoint, access_token, connect_timeout, header_timeout).await;
+                    serve_client(client, endpoint, access_token, connect_timeout, header_timeout, session_health).await;
                 });
             }
             _ = sessions.join_next(), if !sessions.is_empty() => {}
@@ -184,9 +191,14 @@ async fn serve_client(
     access_token: Arc<Zeroizing<String>>,
     connect_timeout: Duration,
     header_timeout: Duration,
+    mut health: watch::Receiver<HealthState>,
 ) {
     let header_deadline = Instant::now() + header_timeout;
-    let (headers, prefetched) = match read_connect_headers(&mut client, header_deadline).await {
+    let header_result = tokio::select! { result = read_connect_headers(&mut client, header_deadline) => result, changed = health.changed() => { let _ = changed; return; } };
+    if *health.borrow() != HealthState::Protected {
+        return;
+    }
+    let (headers, prefetched) = match header_result {
         Ok(parsed) => parsed,
         Err(ClientRequestError::Unauthorized) => {
             write_client_error(&mut client, 407, "Proxy Authentication Required").await;
@@ -215,7 +227,11 @@ async fn serve_client(
         }
     };
 
-    let mut upstream = match connect_socks5(&endpoint, destination, connect_timeout).await {
+    let upstream_result = tokio::select! { result = connect_socks5(&endpoint, destination, connect_timeout) => result, changed = health.changed() => { let _ = changed; return; } };
+    if *health.borrow() != HealthState::Protected {
+        return;
+    }
+    let mut upstream = match upstream_result {
         Ok(upstream) => upstream,
         Err(Socks5ConnectError::TimedOut) => {
             write_client_error(&mut client, 504, "Gateway Timeout").await;
@@ -238,7 +254,7 @@ async fn serve_client(
         return;
     }
 
-    let _ = copy_bidirectional(&mut client, &mut upstream).await;
+    tokio::select! { _ = copy_bidirectional(&mut client, &mut upstream) => {}, _ = health.changed() => {} }
 }
 
 async fn read_connect_headers(
