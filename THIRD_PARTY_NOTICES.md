@@ -28,3 +28,11 @@ The Windows build bundles `YamlDotNet.dll` version `16.0.0.0`. Its SHA-256 is `9
 
 - Package and source information: [YamlDotNet 16.0.0](https://www.nuget.org/packages/YamlDotNet/16.0.0)
 - License: MIT
+
+## Rust shared core dependencies
+
+The shared Rust core locks these direct dependencies in `src-tauri/Cargo.lock`. Their upstream crates offer MIT or Apache License 2.0 terms. A signed application release must include the selected license texts and any applicable notices from all direct and transitive dependencies.
+
+- [url 2.5.9](https://crates.io/crates/url/2.5.9)
+- [percent-encoding 2.3.2](https://crates.io/crates/percent-encoding/2.3.2)
+- [zeroize 1.9.2](https://crates.io/crates/zeroize/1.9.2)

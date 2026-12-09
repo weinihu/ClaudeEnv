@@ -2,7 +2,7 @@
 
 ClaudeEnv currently contains a Windows .NET Framework client, a card licensing service, SOCKS5 routing prototypes, and a Windows isolation feasibility harness. The supported customer release is still the Clash-based Windows v2.4 build. The private Mihomo and managed Claude session are Windows-only v2.6 preview features.
 
-The source repository is [github.com/weinihu/ClaudeEnv](https://github.com/weinihu/ClaudeEnv). Each push to `main` runs the Windows source and fixture workflow in `.github/workflows/windows-source.yml`.
+The source repository is [github.com/weinihu/ClaudeEnv](https://github.com/weinihu/ClaudeEnv). Each push to `main` runs the Windows source and fixture workflow in `.github/workflows/windows-source.yml` and the Windows/Apple Silicon Rust core workflow in `.github/workflows/rust-core.yml`.
 
 ## Current protection boundary
 
@@ -23,11 +23,17 @@ From the repository root:
 
 The verification script builds a standalone private-runtime preview and a local demo client into a temporary folder, runs the client, SOCKS5, managed-session, licensing, admin UI, and activation checks, and removes its temporary artifacts when it finishes. It does not test a real provider unless the operator separately supplies a live test endpoint.
 
+## Shared SOCKS5 parser core
+
+The Rust core in `src-tauri/` currently validates SOCKS5 URLs, decodes UTF-8 percent-encoded credentials, checks RFC 1929 credential byte lengths, and keeps credentials out of debug output. It runs under pinned Rust 1.100.1 on Windows x64 and the GitHub macOS Apple Silicon runner.
+
+Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. This parser is one shared component. The desktop UI, SOCKS5 connector, health checks, and operating-system guards remain unimplemented.
+
 ## Current release state
 
 - Windows production customer executable: requires Clash Verge and is not a per-app guard.
 - Windows v2.6 preview: internal build, unsigned, and limited to client-managed Claude Code sessions.
-- macOS: no client or Network Extension implementation is present.
+- macOS: the shared Rust SOCKS5 parser is tested in CI on Apple Silicon, but no customer client or Network Extension implementation is present.
 - Provider acceptance: the previously tested static SOCKS5 address timed out at TCP. Authentication and exit identity remain unverified.
 - GitHub publishing: the public source repository and Windows CI are active. No customer Release has been published, and GitHub CLI has no authenticated account on the build machine.
 - Signing: Authenticode and Apple Developer ID signing credentials are not present in the project.

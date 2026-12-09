@@ -103,7 +103,7 @@ Complete each phase, inspect its code and evidence, then record a review before 
 ## Current status
 
 - Phase 1: AppContainer identity, Claude CLI startup using a scoped executable ACL, sample-project read/write, and external direct-network blocking are verified. The loopback TCP relay is unreachable and loopback UDP is reachable. An elevated WFP relay and deny proof is still required.
-- Phase 2: the Windows source suite passes locally and on GitHub Actions. It covers authenticated and unauthenticated SOCKS5 fixtures, runtime shutdown and failure cases, managed Claude health trips, the admin worker BOM case, and local demo activation. Real upstream egress and dual-witness health are not verified.
+- Phase 2: the Windows source suite passes locally and on GitHub Actions. A pinned Rust 1.100.1 core now parses SOCKS5 URLs, percent-decodes UTF-8 credentials, enforces RFC 1929 byte limits, redacts credentials in debug output, and has Windows plus Apple Silicon CI. The Rust workflow still requires its first remote run before this subtask is accepted. The HTTP CONNECT bridge, SOCKS5 runtime connector, health lease, and dual-witness real upstream egress are not verified.
 - Phase 3: not complete. Existing preview only protects client-launched sessions.
 - Phase 4: not started. No Mac or Apple signing identity is present on this host.
 - Phase 5: partial local Windows checks exist. Clean VM, messy-device matrix, adapter removal, and restore-under-crash need real acceptance.

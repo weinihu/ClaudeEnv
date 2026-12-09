@@ -15,7 +15,7 @@ Traffic from unrelated applications must continue to use the customer's ordinary
 - Windows v2.6's HTTP proxy environment and Job Object cover sessions launched by the client. They do not prevent a separately launched Claude process from using direct networking.
 - The legacy ChainWindow implements a Clash-based two-hop route and a dedicated Edge profile with locale, timezone, DNS, and WebRTC controls. It has no city or ISP lookup.
 - The real SOCKS5 acceptance address timed out at TCP. Its authentication and exit remain unverified.
-- The current development host is Windows 11 x64 with Node.js 24.16.0 and Claude Code 2.1.218. Rust/Cargo and Apple build tools are not installed. The public GitHub source repository and Windows CI are active, but no customer Release has been published.
+- The current development host is Windows 11 x64 with Node.js 24.16.0 and Claude Code 2.1.218. Rust 1.100.1 is installed under a temporary task-local toolchain. The host lacks the MSVC linker and C++ Build Tools, so it cannot link native Rust tests locally. The public GitHub source repository and Windows CI are active, but no customer Release has been published.
 - A Mac mini is online on the Tailnet. Its SSH host key has not been verified and remote-control approval is still unavailable, so no Mac build or platform test has been run.
 
 ## Product behavior
