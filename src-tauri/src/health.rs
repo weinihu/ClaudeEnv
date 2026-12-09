@@ -164,26 +164,15 @@ impl HealthController {
         token: VerificationToken,
         evidence: RouteEvidence,
     ) -> Result<(), &'static str> {
-        let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if s.generation != token.generation
-            || s.state != HealthState::Protected
-            || s.expires.is_none_or(|d| Instant::now() >= d)
-        {
-            return Err("health lease is not renewable");
-        };
-        drop(s);
-        if !evidence.socks5_connect
-            || !evidence.proxy_dns
-            || !evidence.witnesses[0].https
-            || !evidence.witnesses[1].https
-            || evidence.witnesses[0].provider == evidence.witnesses[1].provider
+        let evidence_valid = evidence.socks5_connect
+            && evidence.proxy_dns
+            && evidence.witnesses[0].https
+            && evidence.witnesses[1].https
+            && evidence.witnesses[0].provider != evidence.witnesses[1].provider
             || evidence.witnesses[0].exit_ip != evidence.witnesses[1].exit_ip
             || self
                 .expected_exit
-                .is_some_and(|ip| ip != evidence.witnesses[0].exit_ip)
-        {
-            return Err("route evidence rejected");
-        }
+                .is_some_and(|ip| ip != evidence.witnesses[0].exit_ip);
         let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if s.generation != token.generation || s.state != HealthState::Protected {
             return Err("stale verification");
@@ -194,6 +183,13 @@ impl HealthController {
             s.expires = None;
             self.sender.send_replace(HealthState::Tripped);
             return Err("health lease is not renewable");
+        }
+        if !evidence_valid {
+            s.generation = s.generation.wrapping_add(1);
+            s.state = HealthState::Tripped;
+            s.expires = None;
+            self.sender.send_replace(HealthState::Tripped);
+            return Err("route evidence rejected");
         }
         s.expires = Some(Instant::now() + self.lease);
         self.sender.send_replace(HealthState::Protected);

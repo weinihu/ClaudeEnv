@@ -119,3 +119,31 @@ async fn trip_invalidates_old_attempt_and_recovery_uses_new_generation() {
     h.verify(recovery, ev()).unwrap();
     assert_eq!(h.state(), HealthState::Protected);
 }
+
+#[tokio::test]
+async fn invalid_runtime_evidence_trips_the_current_protected_session() {
+    let health = HealthController::new(Duration::from_secs(5), None).unwrap();
+    let token = health.begin_activation().unwrap();
+    health.verify(token, ev()).unwrap();
+    let mut updates = health.subscribe();
+    let mut failed = ev();
+    failed.proxy_dns = false;
+
+    assert!(health.renew(token, failed).is_err());
+    assert_eq!(health.state(), HealthState::Tripped);
+    updates.changed().await.unwrap();
+    assert_eq!(updates.state(), HealthState::Tripped);
+}
+
+#[tokio::test]
+async fn stale_renewal_does_not_trip_a_new_recovered_session() {
+    let health = HealthController::new(Duration::from_secs(5), None).unwrap();
+    let old_session = health.begin_activation().unwrap();
+    health.verify(old_session, ev()).unwrap();
+    health.trip();
+    let recovery = health.begin_recovery().unwrap();
+    health.verify(recovery, ev()).unwrap();
+
+    assert!(health.renew(old_session, ev()).is_err());
+    assert_eq!(health.state(), HealthState::Protected);
+}
