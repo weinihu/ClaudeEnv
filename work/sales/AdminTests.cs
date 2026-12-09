@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
@@ -20,6 +21,7 @@ internal static class AdminTests
         {
             Environment.SetEnvironmentVariable("CLAUDEENV_ADMIN_DIAGNOSTICS", "1");
             TestWorkerErrorDiagnostics(args[0]);
+            TestWorkerAcceptsUtf8Bom(args[0]);
             Run(args[0]);
             Console.WriteLine("Admin EXE UI, bundled runtime, and database persistence verified.");
         }
@@ -43,6 +45,33 @@ internal static class AdminTests
             Check(failure != null && failure.Message.Contains("Unknown operation"),
                 "test mode preserves the worker error detail for diagnosis. Actual: " +
                 (failure == null ? "no IOException" : failure.Message));
+        }
+    }
+
+    private static void TestWorkerAcceptsUtf8Bom(string folder)
+    {
+        var runtimeFolder = Path.Combine(folder, "runtime-v1.4");
+        var database = Path.Combine(folder, "bom-test.sqlite");
+        var start = new ProcessStartInfo(Path.Combine(runtimeFolder, "node.exe"))
+        {
+            Arguments = "\"admin-worker.mjs\" \"" + database + "\"",
+            WorkingDirectory = runtimeFolder,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        using (var worker = Process.Start(start))
+        {
+            var request = Encoding.UTF8.GetBytes("\uFEFF{\"action\":\"list\"}\n");
+            worker.StandardInput.BaseStream.Write(request, 0, request.Length);
+            worker.StandardInput.BaseStream.Flush();
+            var response = worker.StandardOutput.ReadLine();
+            worker.StandardInput.Close();
+            Check(worker.WaitForExit(5000), "worker shuts down after the BOM compatibility request");
+            Check(response != null && response.Contains("\"ok\":true"),
+                "admin worker accepts a UTF-8 BOM before its first JSON command. Actual: " + response);
         }
     }
 
