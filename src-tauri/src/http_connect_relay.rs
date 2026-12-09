@@ -194,7 +194,7 @@ async fn serve_client(
     mut health: watch::Receiver<HealthState>,
 ) {
     let header_deadline = Instant::now() + header_timeout;
-    let header_result = tokio::select! { result = read_connect_headers(&mut client, header_deadline) => result, changed = health.changed() => { let _ = changed; return; } };
+    let header_result = tokio::select! { result = read_connect_headers(&mut client, header_deadline) => result, _ = wait_until_unprotected(&mut health) => return };
     if *health.borrow() != HealthState::Protected {
         return;
     }
@@ -227,7 +227,7 @@ async fn serve_client(
         }
     };
 
-    let upstream_result = tokio::select! { result = connect_socks5(&endpoint, destination, connect_timeout) => result, changed = health.changed() => { let _ = changed; return; } };
+    let upstream_result = tokio::select! { result = connect_socks5(&endpoint, destination, connect_timeout) => result, _ = wait_until_unprotected(&mut health) => return };
     if *health.borrow() != HealthState::Protected {
         return;
     }
@@ -254,7 +254,18 @@ async fn serve_client(
         return;
     }
 
-    tokio::select! { _ = copy_bidirectional(&mut client, &mut upstream) => {}, _ = health.changed() => {} }
+    tokio::select! { _ = copy_bidirectional(&mut client, &mut upstream) => {}, _ = wait_until_unprotected(&mut health) => {} }
+}
+
+async fn wait_until_unprotected(health: &mut watch::Receiver<HealthState>) {
+    loop {
+        if *health.borrow() != HealthState::Protected {
+            return;
+        }
+        if health.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 async fn read_connect_headers(

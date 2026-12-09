@@ -35,7 +35,61 @@ fn verified_health() -> tokio::sync::watch::Receiver<claudeenv_core::health::Hea
             },
         )
         .unwrap();
-    health.subscribe()
+    let receiver = health.subscribe();
+    tokio::spawn(async move {
+        let _keep_alive = health;
+        std::future::pending::<()>().await;
+    });
+    receiver
+}
+
+fn verified_controller() -> HealthController {
+    let health = HealthController::new(Duration::from_secs(30), None).unwrap();
+    let token = health.begin_activation().unwrap();
+    health
+        .verify(
+            token,
+            RouteEvidence {
+                socks5_connect: true,
+                proxy_dns: true,
+                witnesses: [
+                    WitnessObservation {
+                        provider: WitnessProvider::ProviderA,
+                        https: true,
+                        exit_ip: "203.0.113.1".parse().unwrap(),
+                    },
+                    WitnessObservation {
+                        provider: WitnessProvider::ProviderB,
+                        https: true,
+                        exit_ip: "203.0.113.1".parse().unwrap(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+    health
+}
+
+#[tokio::test]
+async fn relay_rejects_connect_while_health_is_closed() {
+    let (_, health) = tokio::sync::watch::channel(claudeenv_core::health::HealthState::Closed);
+    let relay = HttpConnectRelay::start(
+        health,
+        unauthenticated_endpoint("127.0.0.1:9".parse().unwrap()),
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+    )
+    .await
+    .unwrap();
+    let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+        .await
+        .unwrap();
+    client
+        .write_all(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = [0u8; 1];
+    assert_eq!(client.read(&mut response).await.unwrap(), 0);
 }
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use url::Url;
