@@ -27,6 +27,7 @@ jobs:
         with:
           toolchain: 1.100.1
           components: rustfmt
+          rust-src-dir: src-tauri
 
       - name: Check Rust formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check

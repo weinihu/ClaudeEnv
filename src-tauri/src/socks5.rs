@@ -72,6 +72,7 @@ pub enum Socks5UrlError {
     InvalidUrl,
     UnsupportedScheme,
     MissingHost,
+    InvalidHost,
     MissingPort,
     InvalidPort,
     InvalidPath,
@@ -90,6 +91,7 @@ impl fmt::Display for Socks5UrlError {
             Self::InvalidUrl => "SOCKS5 地址格式无效。",
             Self::UnsupportedScheme => "代理地址必须使用 socks5:// 协议。",
             Self::MissingHost => "SOCKS5 地址缺少代理主机。",
+            Self::InvalidHost => "SOCKS5 代理主机格式无效。",
             Self::MissingPort => "SOCKS5 地址必须明确指定端口。",
             Self::InvalidPort => "SOCKS5 端口必须在 1 到 65535 之间。",
             Self::InvalidPath => "SOCKS5 地址不能包含路径。",
@@ -124,12 +126,16 @@ pub fn parse_socks5_endpoint(input: &str) -> Result<Socks5Endpoint, Socks5UrlErr
     if url.query().is_some() || url.fragment().is_some() {
         return Err(Socks5UrlError::QueryOrFragment);
     }
-    if url.path() != "/" {
+    if !url.path().is_empty() && url.path() != "/" {
         return Err(Socks5UrlError::InvalidPath);
     }
 
     let host = match url.host().ok_or(Socks5UrlError::MissingHost)? {
-        Host::Domain(value) => Socks5Host::Domain(value.to_owned()),
+        Host::Domain(value) => match Host::parse(value).map_err(|_| Socks5UrlError::InvalidHost)? {
+            Host::Domain(value) => Socks5Host::Domain(value),
+            Host::Ipv4(value) => Socks5Host::Ipv4(value),
+            Host::Ipv6(value) => Socks5Host::Ipv6(value),
+        },
         Host::Ipv4(value) => Socks5Host::Ipv4(value),
         Host::Ipv6(value) => Socks5Host::Ipv6(value),
     };
