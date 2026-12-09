@@ -101,7 +101,9 @@ internal static class AdminTests
             Check(cards.Columns.Count == 6 && cards.Columns[0].Text == "卡密" && cards.Items.Count == 1 &&
                 cards.Items[0].Text == original, "list shows the full card as the primary value");
             Check(form.Controls.Find("reset-card", true).Length == 0, "old card cannot be unbound for activation elsewhere");
-            SubmitCard(form, Button(form, "edit-card"), replacement);
+            var edit = Button(form, "edit-card");
+            Wait(() => copy.Enabled && edit.Enabled, 5000);
+            SubmitCard(form, edit, replacement);
             Wait(() => copy.Enabled);
             Check(cards.Items.Count == 1 && cards.Items[0].Text == replacement, "changed card is visible");
             var search = Field<TextBox>(form, "search");
@@ -297,15 +299,19 @@ internal static class AdminTests
     {
         return (T)typeof(AdminWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
     }
-    private static void Wait(Func<bool> ready)
+    private static void Wait(Func<bool> ready, int timeoutMilliseconds = 60000)
     {
         var clock = Stopwatch.StartNew();
-        while (!ready() && clock.ElapsedMilliseconds < 60000) { Application.DoEvents(); Thread.Sleep(20); }
+        while (!ready() && clock.ElapsedMilliseconds < timeoutMilliseconds) { Application.DoEvents(); Thread.Sleep(20); }
         if (ready()) return;
         var form = Application.OpenForms.Cast<Form>().OfType<AdminWindow>().FirstOrDefault();
         var feedback = form == null ? "no admin window" : Field<Label>(form, "feedback").Text;
+        var actions = form == null ? "" : ", issue=" + Button(form, "issue-card").Enabled +
+            ", copy=" + Button(form, "copy-card").Enabled + ", edit=" + Button(form, "edit-card").Enabled +
+            ", busy=" + typeof(AdminWindow).GetField("busy", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form) +
+            ", selected=" + Field<ListView>(form, "cards").SelectedItems.Count;
         throw new InvalidOperationException("UI operation timed out after " + clock.ElapsedMilliseconds +
-            " ms. Feedback: " + feedback);
+            " ms. Feedback: " + feedback + actions);
     }
     private static void Check(bool condition, string message)
     {
