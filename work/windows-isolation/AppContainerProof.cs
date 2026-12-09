@@ -16,12 +16,31 @@ internal static class AppContainerProof
     private const int ProcThreadAttributeSecurityCapabilities = 0x00020009;
     private const uint ExtendedStartupInfoPresent = 0x00080000;
     private const uint CreateUnicodeEnvironment = 0x00000400;
+    private const uint CreateSuspended = 0x00000004;
+    private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+    private const int JobObjectInfoExtendedLimitInformation = 9;
+    private const uint RpcCAuthnWinnt = 10;
+    private const uint FwpmSessionFlagDynamic = 1;
+    private const uint FwpmFilterFlagClearActionRight = 0x00000008;
+    private const uint FwpActionBlock = 0x00000001;
+    private const uint FwpActionPermit = 0x00001002;
+    private const uint FwpMatchEqual = 0;
+    private const uint FwpUint8 = 1;
+    private const uint FwpUint16 = 2;
+    private const uint FwpUint32 = 3;
+    private const uint FwpUint64 = 4;
+    private const uint FwpSid = 13;
+    private const uint FwpV4AddressMask = 0x00000100;
     private const int TokenAppContainerSid = 31;
 
     private static int Main(string[] args)
     {
         try
         {
+            if (args.Length > 0 && args[0] == "--self-test")
+                return RunPolicySelfTest();
+            if (args.Length > 1 && args[0] == "--recover")
+                return RecoverInterruptedRun(args[1]);
             if (args.Length > 0 && args[0] == "--inside")
             {
                 RunInside(args);
@@ -47,12 +66,46 @@ internal static class AppContainerProof
     {
         if (args.Length < 2 || args[0] != "--run")
         {
-            Console.WriteLine("Usage: AppContainerProof.exe --run <project-root> [claude.exe]");
+            Console.WriteLine("Usage: AppContainerProof.exe --self-test | --recover <state-file> | --run <project-root> [claude.exe] [--wfp] [--inject-failure-after-policy|--simulate-interruption-after-policy]");
             return 2;
         }
 
         var customerProject = Path.GetFullPath(args[1]);
-        var sourceClaudePath = args.Length > 2 ? Path.GetFullPath(args[2]) : "";
+        string claudeSource = null;
+        var wfpEnabled = false;
+        var injectFailureAfterPolicy = false;
+        var simulateInterruptionAfterPolicy = false;
+        for (var i = 2; i < args.Length; i++)
+        {
+            if (args[i] == "--wfp")
+            {
+                wfpEnabled = true;
+            }
+            else if (args[i] == "--inject-failure-after-policy")
+            {
+                injectFailureAfterPolicy = true;
+            }
+            else if (args[i] == "--simulate-interruption-after-policy")
+            {
+                simulateInterruptionAfterPolicy = true;
+            }
+            else if (args[i].StartsWith("--", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Unknown AppContainer proof option: " + args[i]);
+            }
+            else if (claudeSource == null)
+            {
+                claudeSource = args[i];
+            }
+            else
+            {
+                throw new ArgumentException("Only one optional Claude executable path is supported.");
+            }
+        }
+        if ((injectFailureAfterPolicy || simulateInterruptionAfterPolicy) && !wfpEnabled)
+            throw new ArgumentException("The cleanup failure injections require --wfp.");
+        if (wfpEnabled) EnsureAdministrator();
+        var sourceClaudePath = String.IsNullOrWhiteSpace(claudeSource) ? "" : Path.GetFullPath(claudeSource);
         var profileName = "ClaudeEnvProof-" + Guid.NewGuid().ToString("N");
         var testRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), profileName);
         var executablePath = Path.Combine(testRoot, "AppContainerProof.exe");
@@ -62,11 +115,32 @@ internal static class AppContainerProof
         IntPtr appContainerSid = IntPtr.Zero;
         var tcpListener = new TcpListener(IPAddress.Loopback, 0);
         var udpListener = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        var deniedTcpListener = new TcpListener(IPAddress.Loopback, 0);
+        var recoveryDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ClaudeEnv-Wfp-Proof");
+        var recoveryFile = Path.Combine(recoveryDirectory, profileName + ".txt");
+        WfpSession wfpSession = null;
+        Mutex loopbackConfigMutex = null;
+        var ownsLoopbackConfigMutex = false;
+        List<LoopbackEntry> priorLoopback = null;
+        var createdRecoveryDirectory = false;
 
         try
         {
-            CreateAppContainerProfile(profileName, out appContainerSid);
             Directory.CreateDirectory(testRoot);
+            if (wfpEnabled)
+            {
+                loopbackConfigMutex = AcquireLoopbackConfigMutex();
+                ownsLoopbackConfigMutex = true;
+                createdRecoveryDirectory = !Directory.Exists(recoveryDirectory);
+                Directory.CreateDirectory(recoveryDirectory);
+                var directNetworkBefore = TryTcpConnect("1.1.1.1", 443);
+                if (directNetworkBefore != "connected") throw new InvalidOperationException("Unrestricted host direct-network baseline is unavailable: " + directNetworkBefore);
+                Console.WriteLine("Unrelated host direct IPv4 TCP before policy=connected.");
+                priorLoopback = GetLoopbackExemptions();
+                WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback);
+            }
+            CreateAppContainerProfile(profileName, out appContainerSid);
+            if (wfpEnabled) WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback, GetSidString(appContainerSid));
             GrantTestFolderAccess(testRoot, appContainerSid);
             File.Copy(Assembly.GetExecutingAssembly().Location, executablePath, true);
             Directory.CreateDirectory(projectRoot);
@@ -80,41 +154,507 @@ internal static class AppContainerProof
 
             tcpListener.Start();
             var tcpPort = ((IPEndPoint)tcpListener.LocalEndpoint).Port;
+            deniedTcpListener.Start();
+            var deniedTcpPort = ((IPEndPoint)deniedTcpListener.LocalEndpoint).Port;
+            if (TryTcpConnect("127.0.0.1", deniedTcpPort) != "connected")
+                throw new InvalidOperationException("Unrelated host could not reach its direct loopback control listener before WFP policy.");
             udpListener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             var udpPort = ((IPEndPoint)udpListener.LocalEndPoint).Port;
+            udpListener.ReceiveTimeout = 500;
 
             var sidText = GetSidString(appContainerSid);
             Console.WriteLine("Profile SID: " + sidText);
             Console.WriteLine("Test directory: " + testRoot);
+            if (wfpEnabled)
+            {
+                Console.WriteLine("Interrupted-run recovery: " +
+                    Quote(Path.GetFullPath(Assembly.GetExecutingAssembly().Location)) + " --recover " + Quote(recoveryFile));
+                AddLoopbackExemption(appContainerSid);
+                wfpSession = WfpSession.Open();
+                ApplyPolicy(wfpSession.Handle, Guid.NewGuid(), appContainerSid, tcpPort);
+                if (injectFailureAfterPolicy)
+                    throw new InvalidOperationException("Injected cleanup failure after dynamic filters and exemption were installed.");
+                if (simulateInterruptionAfterPolicy && !TerminateProcess(GetCurrentProcess(), 87))
+                    throw new InvalidOperationException("Could not simulate an interrupted run. Error " + Marshal.GetLastWin32Error());
+            }
             Console.WriteLine("Starting restricted process...");
 
             var arguments = "--inside " + Quote(testRoot) + " " + Quote(customerProject) + " " +
-                Quote(projectRoot) + " " + Quote(claudePath) + " " + tcpPort + " " + udpPort;
+                Quote(projectRoot) + " " + Quote(claudePath) + " " + tcpPort + " " + deniedTcpPort + " " + udpPort;
             var exitCode = StartInAppContainer(executablePath, arguments, testRoot, appContainerSid, 30000);
+            if (exitCode != 0)
+                throw new InvalidOperationException("Restricted AppContainer process exited with code " + exitCode + ".");
 
             PrintReport(Path.Combine(testRoot, "parent.txt"));
             PrintReport(Path.Combine(testRoot, "child.txt"));
+            if (FindReport(File.ReadAllLines(Path.Combine(testRoot, "parent.txt")), "AppContainer SID=") != sidText ||
+                FindReport(File.ReadAllLines(Path.Combine(testRoot, "child.txt")), "AppContainer SID=") != sidText)
+                throw new InvalidOperationException("Child process did not retain the temporary AppContainer SID.");
+            if (wfpEnabled)
+            {
+                AssertProofOutcomes(Path.Combine(testRoot, "parent.txt"), tcpListener, udpListener);
+                if (TryTcpConnect("127.0.0.1", deniedTcpPort) != "connected")
+                    throw new InvalidOperationException("WFP proof changed unrelated host loopback access.");
+                Console.WriteLine("Unrelated host direct loopback TCP before and after policy=connected (pass).");
+                var directNetworkAfter = TryTcpConnect("1.1.1.1", 443);
+                if (directNetworkAfter != "connected") throw new InvalidOperationException("WFP proof changed unrelated host direct networking: " + directNetworkAfter);
+                Console.WriteLine("Unrelated host direct IPv4 TCP after policy=connected (pass).");
+            }
             Console.WriteLine("Restricted process exit code: " + exitCode);
             return 0;
         }
         finally
         {
             tcpListener.Stop();
+            deniedTcpListener.Stop();
             udpListener.Close();
+            Exception cleanupError = null;
+            if (wfpEnabled)
+            {
+                try { if (wfpSession != null) wfpSession.Dispose(); }
+                catch (Exception exception) { cleanupError = exception; }
+                try
+                {
+                    if (appContainerSid != IntPtr.Zero)
+                    {
+                        var temporarySid = GetSidString(appContainerSid);
+                        RemoveLoopbackExemption(temporarySid);
+                        AssertExemptionCleanup(priorLoopback, temporarySid);
+                    }
+                }
+                catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
+            }
             try
             {
                 if (appContainerSid != IntPtr.Zero)
                 {
                     LocalFree(appContainerSid);
+                    appContainerSid = IntPtr.Zero;
                     var deleteResult = DeleteAppContainerProfile(profileName);
                     if (deleteResult < 0) Marshal.ThrowExceptionForHR(deleteResult);
                 }
             }
-            finally
+            catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
+            try
             {
                 if (Directory.Exists(testRoot)) Directory.Delete(testRoot, true);
                 if (Directory.Exists(testRoot)) throw new IOException("The temporary AppContainer test directory remains after cleanup.");
             }
+            catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
+            if (cleanupError == null)
+            {
+                if (wfpEnabled && File.Exists(recoveryFile)) File.Delete(recoveryFile);
+                if (createdRecoveryDirectory && Directory.Exists(recoveryDirectory) &&
+                    Directory.GetFileSystemEntries(recoveryDirectory).Length == 0)
+                    Directory.Delete(recoveryDirectory);
+            }
+            else Console.Error.WriteLine("Recovery state retained at " + recoveryFile);
+            if (ownsLoopbackConfigMutex)
+            {
+                loopbackConfigMutex.ReleaseMutex();
+                ownsLoopbackConfigMutex = false;
+            }
+            if (loopbackConfigMutex != null) loopbackConfigMutex.Dispose();
+            if (cleanupError != null) throw cleanupError;
+        }
+    }
+
+    private static int RunPolicySelfTest()
+    {
+        if (IntPtr.Size != 8 ||
+            Marshal.SizeOf(typeof(FwpValue0)) != 16 ||
+            Marshal.SizeOf(typeof(FwpConditionValue0)) != 16 ||
+            Marshal.SizeOf(typeof(FwpV4AddressAndMask)) != 8 ||
+            Marshal.SizeOf(typeof(FwpmFilterCondition0)) != 40 ||
+            Marshal.SizeOf(typeof(FwpmFilter0)) != 200 ||
+            Marshal.SizeOf(typeof(FwpmSubLayer0)) != 72 ||
+            Marshal.SizeOf(typeof(FwpmSession0)) != 72 ||
+            Marshal.SizeOf(typeof(JobObjectExtendedLimits)) != 144)
+            throw new InvalidOperationException("The x64 native interop layouts do not match the WFP and Job Object definitions.");
+
+        var plan = BuildPolicyPlan();
+        if (plan.Count != 3 || plan.FindAll(item => item.Permit).Count != 1 ||
+            plan.FindAll(item => !item.Permit).Count != 2 ||
+            plan.Find(item => item.Permit).Conditions.Length != 4 ||
+            !plan.Find(item => item.Permit).IsHardAction ||
+            plan.FindAll(item => !item.Permit && item.IsHardAction).Count != 2)
+            throw new InvalidOperationException("The deterministic WFP filter plan is invalid.");
+        Console.WriteLine("WFP plan and x64 interop-layout self-test passed.");
+        return 0;
+    }
+
+    private static bool IsAdministrator()
+    {
+        using (var identity = WindowsIdentity.GetCurrent())
+            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    private static void EnsureAdministrator()
+    {
+        if (!IsAdministrator())
+            throw new InvalidOperationException("WFP proof refused before mutation. Run from an elevated Administrator prompt.");
+    }
+
+    private static int RecoverInterruptedRun(string statePath)
+    {
+        EnsureAdministrator();
+        var fullStatePath = Path.GetFullPath(statePath);
+        var recoveryDirectory = Path.GetFullPath(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ClaudeEnv-Wfp-Proof"));
+        if (!String.Equals(Path.GetDirectoryName(fullStatePath), recoveryDirectory, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Recovery state must be inside the ClaudeEnv WFP proof recovery directory.");
+        var lines = File.ReadAllLines(fullStatePath);
+        if (lines.Length < 3) throw new InvalidDataException("Recovery state is incomplete.");
+        var profileName = Encoding.UTF8.GetString(Convert.FromBase64String(lines[0]));
+        var testRoot = Encoding.UTF8.GetString(Convert.FromBase64String(lines[1]));
+        Guid parsedProfileGuid;
+        if (!profileName.StartsWith("ClaudeEnvProof-", StringComparison.Ordinal) ||
+            !Guid.TryParseExact(profileName.Substring("ClaudeEnvProof-".Length), "N", out parsedProfileGuid))
+            throw new InvalidDataException("Recovery state has an invalid AppContainer profile name.");
+        var expectedTestRoot = Path.GetFullPath(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), profileName));
+        if (!String.Equals(Path.GetFullPath(testRoot), expectedTestRoot, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Recovery state has an invalid test directory.");
+        var prior = new List<LoopbackEntry>();
+        var temporarySid = lines[2];
+        if (!String.IsNullOrEmpty(temporarySid))
+        {
+            var sid = new SecurityIdentifier(temporarySid);
+            if (!sid.Value.StartsWith("S-1-15-2-", StringComparison.Ordinal))
+                throw new InvalidDataException("Recovery state has an invalid AppContainer SID.");
+        }
+        for (var i = 3; i < lines.Length; i++)
+        {
+            var fields = lines[i].Split('\t');
+            prior.Add(new LoopbackEntry { Sid = fields[0], Attributes = UInt32.Parse(fields[1]) });
+        }
+        if (!String.IsNullOrEmpty(temporarySid))
+        {
+            RemoveLoopbackExemption(temporarySid);
+            AssertExemptionCleanup(prior, temporarySid);
+        }
+        var deleteResult = DeleteAppContainerProfile(profileName);
+        if (deleteResult < 0 && deleteResult != unchecked((int)0x80070002) && deleteResult != unchecked((int)0x80070490))
+            Marshal.ThrowExceptionForHR(deleteResult);
+        if (Directory.Exists(testRoot)) Directory.Delete(testRoot, true);
+        if (File.Exists(fullStatePath)) File.Delete(fullStatePath);
+        if (String.Equals(Path.GetDirectoryName(fullStatePath), recoveryDirectory, StringComparison.OrdinalIgnoreCase) &&
+            Directory.Exists(recoveryDirectory) && Directory.GetFileSystemEntries(recoveryDirectory).Length == 0)
+            Directory.Delete(recoveryDirectory);
+        Console.WriteLine("Recovered loopback exemptions and removed the temporary AppContainer proof state.");
+        return 0;
+    }
+
+    private static void WriteRecoveryState(string path, string profileName, string testRoot, List<LoopbackEntry> exemptions, string temporarySid = "")
+    {
+        var lines = new List<string> {
+            Convert.ToBase64String(Encoding.UTF8.GetBytes(profileName)),
+            Convert.ToBase64String(Encoding.UTF8.GetBytes(testRoot)),
+            temporarySid
+        };
+        foreach (var entry in exemptions) lines.Add(entry.Sid + "\t" + entry.Attributes);
+        File.WriteAllLines(path, lines.ToArray(), Encoding.UTF8);
+    }
+
+    private static List<LoopbackEntry> GetLoopbackExemptions()
+    {
+        uint count;
+        IntPtr entries;
+        var result = NetworkIsolationGetAppContainerConfig(out count, out entries);
+        if (result != 0) throw new InvalidOperationException("NetworkIsolationGetAppContainerConfig failed. Error " + result);
+        var snapshot = new List<LoopbackEntry>();
+        try
+        {
+            var size = Marshal.SizeOf(typeof(SidAndAttributes));
+            for (var i = 0; i < count; i++)
+            {
+                var item = (SidAndAttributes)Marshal.PtrToStructure(IntPtr.Add(entries, i * size), typeof(SidAndAttributes));
+                snapshot.Add(new LoopbackEntry { Sid = GetSidString(item.Sid), Attributes = item.Attributes });
+            }
+            return snapshot;
+        }
+        finally { FreeSidAndAttributes(entries, count); }
+    }
+
+    private static void SetLoopbackExemptions(List<LoopbackEntry> entries)
+    {
+        var size = Marshal.SizeOf(typeof(SidAndAttributes));
+        var array = Marshal.AllocHGlobal(Math.Max(size, size * entries.Count));
+        var allocatedSids = new List<IntPtr>();
+        try
+        {
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var sid = IntPtr.Zero;
+                if (!ConvertStringSidToSidW(entries[i].Sid, out sid))
+                    throw new InvalidOperationException("ConvertStringSidToSidW failed. Error " + Marshal.GetLastWin32Error());
+                allocatedSids.Add(sid);
+                Marshal.StructureToPtr(new SidAndAttributes { Sid = sid, Attributes = entries[i].Attributes }, IntPtr.Add(array, i * size), false);
+            }
+            var result = NetworkIsolationSetAppContainerConfig((uint)entries.Count, array);
+            if (result != 0) throw new InvalidOperationException("NetworkIsolationSetAppContainerConfig failed. Error " + result);
+        }
+        finally
+        {
+            foreach (var sid in allocatedSids) LocalFree(sid);
+            Marshal.FreeHGlobal(array);
+        }
+    }
+
+    private static void AddLoopbackExemption(IntPtr appContainerSid)
+    {
+        using (var mutex = AcquireLoopbackConfigMutex())
+        {
+            try
+            {
+                var sid = GetSidString(appContainerSid);
+                var updated = GetLoopbackExemptions();
+                updated.Add(new LoopbackEntry { Sid = sid, Attributes = 0 });
+                SetLoopbackExemptions(updated);
+            }
+            finally { mutex.ReleaseMutex(); }
+        }
+    }
+
+    private static void RemoveLoopbackExemption(string sid)
+    {
+        using (var mutex = AcquireLoopbackConfigMutex())
+        {
+            try
+            {
+                var current = GetLoopbackExemptions();
+                current.RemoveAll(entry => String.Equals(entry.Sid, sid, StringComparison.OrdinalIgnoreCase));
+                SetLoopbackExemptions(current);
+            }
+            finally { mutex.ReleaseMutex(); }
+        }
+    }
+
+    private static Mutex AcquireLoopbackConfigMutex()
+    {
+        var mutex = new Mutex(false, @"Global\ClaudeEnv-AppContainerLoopbackProof");
+        try
+        {
+            try
+            {
+                if (!mutex.WaitOne(TimeSpan.FromSeconds(30)))
+                    throw new TimeoutException("Another ClaudeEnv WFP proof is still changing loopback exemptions.");
+            }
+            catch (AbandonedMutexException)
+            {
+                Console.Error.WriteLine("Recovered an abandoned ClaudeEnv loopback configuration lock.");
+            }
+            return mutex;
+        }
+        catch
+        {
+            mutex.Dispose();
+            throw;
+        }
+    }
+
+    private static void AssertExemptionCleanup(List<LoopbackEntry> prior, string temporarySid)
+    {
+        var current = GetLoopbackExemptions();
+        if (current.Exists(entry => String.Equals(entry.Sid, temporarySid, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Temporary loopback exemption remains after cleanup.");
+        foreach (var oldEntry in prior)
+            if (!current.Exists(entry => String.Equals(entry.Sid, oldEntry.Sid, StringComparison.OrdinalIgnoreCase) && entry.Attributes == oldEntry.Attributes))
+                throw new InvalidOperationException("A pre-existing loopback exemption changed during the proof: " + oldEntry.Sid);
+    }
+
+    private static void AssertProofOutcomes(string reportPath, TcpListener relayListener, Socket udpListener)
+    {
+        var report = File.ReadAllLines(reportPath);
+        var relay = FindReport(report, "Loopback TCP relay=");
+        var otherTcp = FindReport(report, "Other loopback TCP=");
+        if (relay != "connected") throw new InvalidOperationException("WFP proof failed: exact relay TCP permit was not observed (" + relay + ").");
+        if (otherTcp != "SocketException" && otherTcp != "timeout")
+            throw new InvalidOperationException("WFP proof failed: second loopback TCP result was not a blocked connection (" + otherTcp + ").");
+        if (!relayListener.Pending()) throw new InvalidOperationException("WFP proof failed: relay listener did not observe the allowed connection.");
+        foreach (var key in new[] { "Direct IPv4 TCP=", "Direct IPv6 TCP=", "Direct UDP DNS=", "System DNS lookup=" })
+        {
+            var value = FindReport(report, key);
+            if (value == "connected" || value.StartsWith("resolved-", StringComparison.Ordinal) || value.StartsWith("received-", StringComparison.Ordinal))
+                throw new InvalidOperationException("WFP proof failed: " + key + value);
+            Console.WriteLine(key + "blocked (" + value + ").");
+        }
+        var packet = new byte[16];
+        EndPoint sender = new IPEndPoint(IPAddress.Any, 0);
+        try
+        {
+            var count = udpListener.ReceiveFrom(packet, ref sender);
+            throw new InvalidOperationException("WFP proof failed: loopback UDP listener received " + count + " bytes.");
+        }
+        catch (SocketException exception)
+        {
+            if (exception.SocketErrorCode != SocketError.TimedOut) throw;
+            Console.WriteLine("Loopback UDP listener received no datagram (pass).");
+        }
+        Console.WriteLine("WFP observations: exact relay TCP=pass; second loopback TCP=blocked (" + otherTcp + "); loopback UDP=blocked.");
+    }
+
+    private static string FindReport(string[] report, string prefix)
+    {
+        foreach (var line in report) if (line.StartsWith(prefix, StringComparison.Ordinal)) return line.Substring(prefix.Length);
+        return "missing";
+    }
+
+    private static void FreeSidAndAttributes(IntPtr entries, uint count)
+    {
+        if (entries == IntPtr.Zero) return;
+        var heap = GetProcessHeap();
+        var size = Marshal.SizeOf(typeof(SidAndAttributes));
+        for (var i = 0; i < count; i++)
+        {
+            var item = (SidAndAttributes)Marshal.PtrToStructure(IntPtr.Add(entries, i * size), typeof(SidAndAttributes));
+            if (item.Sid != IntPtr.Zero) HeapFree(heap, 0, item.Sid);
+        }
+        HeapFree(heap, 0, entries);
+    }
+
+    private static List<PolicyFilter> BuildPolicyPlan()
+    {
+        return new List<PolicyFilter> {
+            new PolicyFilter { Permit = true, IsHardAction = true, Layer = LayerV4, Conditions = new[] { "package", "tcp", "127.0.0.1", "relay-port" } },
+            new PolicyFilter { Permit = false, IsHardAction = true, Layer = LayerV4, Conditions = new[] { "package" } },
+            new PolicyFilter { Permit = false, IsHardAction = true, Layer = LayerV6, Conditions = new[] { "package" } }
+        };
+    }
+
+    private static void ApplyPolicy(IntPtr engine, Guid subLayerKey, IntPtr packageSid, int relayPort)
+    {
+        var subLayer = new FwpmSubLayer0 {
+            SubLayerKey = subLayerKey,
+            DisplayData = new FwpmDisplayData0 { Name = Marshal.StringToHGlobalUni("ClaudeEnv temporary proof"), Description = Marshal.StringToHGlobalUni("Dynamic AppContainer feasibility filters") },
+            Weight = UInt16.MaxValue
+        };
+        try { ThrowWfpError(FwpmSubLayerAdd0(engine, ref subLayer, IntPtr.Zero), "FwpmSubLayerAdd0"); }
+        finally { Marshal.FreeHGlobal(subLayer.DisplayData.Name); Marshal.FreeHGlobal(subLayer.DisplayData.Description); }
+
+        foreach (var filter in BuildPolicyPlan()) AddFilter(engine, subLayerKey, packageSid, filter, relayPort);
+    }
+
+    private static void AddFilter(IntPtr engine, Guid subLayerKey, IntPtr packageSid, PolicyFilter policy, int relayPort)
+    {
+        var permit = policy.Permit;
+        var conditionValues = new List<IntPtr>();
+        var conditions = new List<FwpmFilterCondition0>();
+        foreach (var condition in policy.Conditions)
+        {
+            if (condition == "package") conditions.Add(SidCondition(PackageCondition, packageSid));
+            else if (condition == "tcp") conditions.Add(UInt8Condition(ProtocolCondition, 6));
+            else if (condition == "127.0.0.1")
+            {
+                var addressCondition = V4AddressCondition(RemoteAddressCondition, 0x0100007f, 0xffffffff);
+                conditions.Add(addressCondition);
+                conditionValues.Add(addressCondition.ConditionValue.Pointer);
+            }
+            else if (condition == "relay-port") conditions.Add(UInt16Condition(RemotePortCondition, (ushort)relayPort));
+            else throw new InvalidOperationException("Unknown deterministic WFP condition " + condition);
+        }
+        var array = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(FwpmFilterCondition0)) * conditions.Count);
+        var weightValue = Marshal.AllocHGlobal(sizeof(ulong));
+        var name = Marshal.StringToHGlobalUni(permit ? "Permit exact relay TCP" : "Block other package egress");
+        var description = Marshal.StringToHGlobalUni("Temporary dynamic AppContainer proof");
+        try
+        {
+            for (var i = 0; i < conditions.Count; i++) Marshal.StructureToPtr(conditions[i], IntPtr.Add(array, i * Marshal.SizeOf(typeof(FwpmFilterCondition0))), false);
+            Marshal.WriteInt64(weightValue, permit ? 0x0000ffffffffffffL : 1L);
+            var filter = new FwpmFilter0 {
+                FilterKey = Guid.NewGuid(),
+                DisplayData = new FwpmDisplayData0 { Name = name, Description = description },
+                Flags = policy.IsHardAction ? 0u : FwpmFilterFlagClearActionRight,
+                LayerKey = policy.Layer,
+                SubLayerKey = subLayerKey,
+                Weight = new FwpValue0 { Type = FwpUint64, UInt64 = weightValue },
+                NumFilterConditions = (uint)conditions.Count,
+                FilterCondition = array,
+                Action = new FwpmAction0 { Type = permit ? FwpActionPermit : FwpActionBlock }
+            };
+            ulong filterId;
+            ThrowWfpError(FwpmFilterAdd0(engine, ref filter, IntPtr.Zero, out filterId), "FwpmFilterAdd0");
+            Console.WriteLine("Installed dynamic WFP filter " + filterId + ": " + (permit ? "exact relay permit" : "package deny"));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(array); Marshal.FreeHGlobal(weightValue); Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(description);
+            foreach (var value in conditionValues) Marshal.FreeHGlobal(value);
+        }
+    }
+
+    private static FwpmFilterCondition0 SidCondition(Guid key, IntPtr sid)
+    {
+        return new FwpmFilterCondition0 { FieldKey = key, MatchType = FwpMatchEqual, ConditionValue = new FwpConditionValue0 { Type = FwpSid, Sid = sid } };
+    }
+    private static FwpmFilterCondition0 UInt8Condition(Guid key, byte value)
+    {
+        return new FwpmFilterCondition0 { FieldKey = key, MatchType = FwpMatchEqual, ConditionValue = new FwpConditionValue0 { Type = FwpUint8, UInt8 = value } };
+    }
+    private static FwpmFilterCondition0 UInt16Condition(Guid key, ushort value)
+    {
+        return new FwpmFilterCondition0 { FieldKey = key, MatchType = FwpMatchEqual, ConditionValue = new FwpConditionValue0 { Type = FwpUint16, UInt16 = value } };
+    }
+    private static FwpmFilterCondition0 UInt32Condition(Guid key, uint value)
+    {
+        return new FwpmFilterCondition0 { FieldKey = key, MatchType = FwpMatchEqual, ConditionValue = new FwpConditionValue0 { Type = FwpUint32, UInt32 = value } };
+    }
+    private static FwpmFilterCondition0 V4AddressCondition(Guid key, uint address, uint mask)
+    {
+        var value = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(FwpV4AddressAndMask)));
+        Marshal.StructureToPtr(new FwpV4AddressAndMask { Address = address, Mask = mask }, value, false);
+        return new FwpmFilterCondition0 {
+            FieldKey = key,
+            MatchType = FwpMatchEqual,
+            ConditionValue = new FwpConditionValue0 { Type = FwpV4AddressMask, Pointer = value }
+        };
+    }
+    private static void ThrowWfpError(uint result, string api)
+    {
+        if (result != 0) throw new InvalidOperationException(api + " failed. Error " + result);
+    }
+
+    private static readonly Guid LayerV4 = new Guid("c38d57d1-05a7-4c33-904f-7fbceee60e82");
+    private static readonly Guid LayerV6 = new Guid("4a72393b-319f-44bc-84c3-ba54dcb3b6b4");
+    private static readonly Guid PackageCondition = new Guid("71bc78fa-f17c-4997-a602-6abb261f351c");
+    private static readonly Guid RemoteAddressCondition = new Guid("b235ae9a-1d64-49b8-a44c-5ff3d9095045");
+    private static readonly Guid RemotePortCondition = new Guid("c35a604d-d22b-4e1a-91b4-68f674ee674b");
+    private static readonly Guid ProtocolCondition = new Guid("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7");
+
+    private sealed class LoopbackEntry
+    {
+        public string Sid;
+        public uint Attributes;
+    }
+    private sealed class PolicyFilter
+    {
+        public bool Permit;
+        public bool IsHardAction;
+        public Guid Layer;
+        public string[] Conditions;
+    }
+    private sealed class WfpSession : IDisposable
+    {
+        public IntPtr Handle { get; private set; }
+        private WfpSession(IntPtr handle) { Handle = handle; }
+        public static WfpSession Open()
+        {
+            var name = Marshal.StringToHGlobalUni("ClaudeEnv feasibility proof");
+            var description = Marshal.StringToHGlobalUni("Dynamic-only test session");
+            try
+            {
+                var session = new FwpmSession0 { DisplayData = new FwpmDisplayData0 { Name = name, Description = description }, Flags = FwpmSessionFlagDynamic };
+                IntPtr engine;
+                ThrowWfpError(FwpmEngineOpen0(null, RpcCAuthnWinnt, IntPtr.Zero, ref session, out engine), "FwpmEngineOpen0");
+                return new WfpSession(engine);
+            }
+            finally { Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(description); }
+        }
+        public void Dispose()
+        {
+            if (Handle == IntPtr.Zero) return;
+            var handle = Handle; Handle = IntPtr.Zero;
+            ThrowWfpError(FwpmEngineClose0(handle), "FwpmEngineClose0");
         }
     }
 
@@ -125,7 +665,8 @@ internal static class AppContainerProof
         var projectRoot = args[3];
         var claudePath = args[4];
         var tcpPort = Int32.Parse(args[5]);
-        var udpPort = Int32.Parse(args[6]);
+        var deniedTcpPort = Int32.Parse(args[6]);
+        var udpPort = Int32.Parse(args[7]);
         var lines = new List<string>();
 
         lines.Add("AppContainer SID=" + GetCurrentAppContainerSid());
@@ -134,7 +675,8 @@ internal static class AppContainerProof
         lines.Add("Claude profile directory access=" + TryListDirectory(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude")));
         lines.Add("Loopback TCP relay=" + TryTcpConnect("127.0.0.1", tcpPort));
-        lines.Add("Loopback UDP relay=" + TryUdpSend(udpPort));
+        lines.Add("Other loopback TCP=" + TryTcpConnect("127.0.0.1", deniedTcpPort));
+        lines.Add("Loopback UDP send=" + TryUdpSend(udpPort));
         lines.Add("Direct IPv4 TCP=" + TryTcpConnect("1.1.1.1", 443));
         lines.Add("Direct IPv6 TCP=" + TryTcpConnect("2606:4700:4700::1111", 443));
         lines.Add("Direct UDP DNS=" + TryUdpDnsQuery("1.1.1.1", "example.com"));
@@ -296,11 +838,14 @@ internal static class AppContainerProof
         IntPtr attributeList = IntPtr.Zero;
         IntPtr attributeValue = IntPtr.Zero;
         IntPtr commandLine = IntPtr.Zero;
+        IntPtr job = IntPtr.Zero;
         var startup = new StartupInfoEx();
         startup.StartupInfo.Cb = Marshal.SizeOf(typeof(StartupInfoEx));
         var process = new ProcessInformation();
+        var resumed = false;
         try
         {
+            job = CreateProofJob();
             var attributeSize = IntPtr.Zero;
             InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attributeSize);
             attributeList = Marshal.AllocHGlobal(attributeSize);
@@ -318,9 +863,14 @@ internal static class AppContainerProof
             startup.AttributeList = attributeList;
             commandLine = Marshal.StringToHGlobalUni(Quote(executablePath) + " " + arguments);
             var created = CreateProcessW(executablePath, commandLine, IntPtr.Zero, IntPtr.Zero, false,
-                ExtendedStartupInfoPresent | CreateUnicodeEnvironment, IntPtr.Zero, workingDirectory,
+                ExtendedStartupInfoPresent | CreateUnicodeEnvironment | CreateSuspended, IntPtr.Zero, workingDirectory,
                 ref startup, out process);
             if (!created) throw new InvalidOperationException("CreateProcessW failed. Error " + Marshal.GetLastWin32Error());
+            if (!AssignProcessToJobObject(job, process.Process))
+                throw new InvalidOperationException("AssignProcessToJobObject failed. Error " + Marshal.GetLastWin32Error());
+            if (ResumeThread(process.Thread) == UInt32.MaxValue)
+                throw new InvalidOperationException("ResumeThread failed. Error " + Marshal.GetLastWin32Error());
+            resumed = true;
 
             var wait = WaitForSingleObject(process.Process, (uint)timeoutMilliseconds);
             if (wait == 0x00000102)
@@ -335,6 +885,9 @@ internal static class AppContainerProof
         }
         finally
         {
+            if (process.Process != IntPtr.Zero && !resumed)
+                TerminateProcess(process.Process, 125);
+            if (job != IntPtr.Zero) CloseHandle(job);
             if (process.Thread != IntPtr.Zero) CloseHandle(process.Thread);
             if (process.Process != IntPtr.Zero) CloseHandle(process.Process);
             if (attributeList != IntPtr.Zero)
@@ -345,6 +898,31 @@ internal static class AppContainerProof
             if (attributeValue != IntPtr.Zero) Marshal.FreeHGlobal(attributeValue);
             if (commandLine != IntPtr.Zero) Marshal.FreeHGlobal(commandLine);
         }
+    }
+
+    private static IntPtr CreateProofJob()
+    {
+        var job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero)
+            throw new InvalidOperationException("CreateJobObjectW failed. Error " + Marshal.GetLastWin32Error());
+
+        var limits = new JobObjectExtendedLimits();
+        limits.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+        var buffer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(JobObjectExtendedLimits)));
+        try
+        {
+            Marshal.StructureToPtr(limits, buffer, false);
+            if (!SetInformationJobObject(job, JobObjectInfoExtendedLimitInformation, buffer,
+                (uint)Marshal.SizeOf(typeof(JobObjectExtendedLimits))))
+                throw new InvalidOperationException("SetInformationJobObject failed. Error " + Marshal.GetLastWin32Error());
+            return job;
+        }
+        catch
+        {
+            CloseHandle(job);
+            throw;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
     }
 
     private static void CreateAppContainerProfile(string name, out IntPtr sid)
@@ -490,6 +1068,115 @@ internal static class AppContainerProof
         public IntPtr TokenAppContainer;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SidAndAttributes { public IntPtr Sid; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpmDisplayData0 { public IntPtr Name; public IntPtr Description; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpByteBlob { public uint Size; public IntPtr Data; }
+    [StructLayout(LayoutKind.Explicit, Size = 16)]
+    private struct FwpValue0
+    {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(8)] public IntPtr UInt64;
+    }
+    [StructLayout(LayoutKind.Explicit, Size = 16)]
+    private struct FwpConditionValue0
+    {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(8)] public byte UInt8;
+        [FieldOffset(8)] public ushort UInt16;
+        [FieldOffset(8)] public uint UInt32;
+        [FieldOffset(8)] public IntPtr Pointer;
+        [FieldOffset(8)] public IntPtr Sid;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpV4AddressAndMask { public uint Address; public uint Mask; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpmFilterCondition0 { public Guid FieldKey; public uint MatchType; public FwpConditionValue0 ConditionValue; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpmAction0 { public uint Type; public Guid CalloutKey; }
+    [StructLayout(LayoutKind.Explicit, Size = 16)]
+    private struct FwpmFilterContext0
+    {
+        [FieldOffset(0)] public ulong RawContext;
+        [FieldOffset(0)] public Guid ProviderContextKey;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpmFilter0
+    {
+        public Guid FilterKey;
+        public FwpmDisplayData0 DisplayData;
+        public uint Flags;
+        public IntPtr ProviderKey;
+        public FwpByteBlob ProviderData;
+        public Guid LayerKey;
+        public Guid SubLayerKey;
+        public FwpValue0 Weight;
+        public uint NumFilterConditions;
+        public IntPtr FilterCondition;
+        public FwpmAction0 Action;
+        public FwpmFilterContext0 Context;
+        public IntPtr Reserved;
+        public ulong FilterId;
+        public FwpValue0 EffectiveWeight;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpmSubLayer0
+    {
+        public Guid SubLayerKey;
+        public FwpmDisplayData0 DisplayData;
+        public uint Flags;
+        public IntPtr ProviderKey;
+        public FwpByteBlob ProviderData;
+        public ushort Weight;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FwpmSession0
+    {
+        public Guid SessionKey;
+        public FwpmDisplayData0 DisplayData;
+        public uint Flags;
+        public uint TxnWaitTimeoutInMSec;
+        public uint ProcessId;
+        public IntPtr Sid;
+        public string Username;
+        [MarshalAs(UnmanagedType.Bool)] public bool KernelMode;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectBasicLimitInformation
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectExtendedLimits
+    {
+        public JobObjectBasicLimitInformation BasicLimitInformation;
+        public IoCounters IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
     [DllImport("userenv.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
     private static extern int CreateAppContainerProfile(string appContainerName, string displayName, string description,
         IntPtr capabilities, uint capabilityCount, out IntPtr appContainerSid);
@@ -513,6 +1200,18 @@ internal static class AppContainerProof
         IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags,
         IntPtr environment, string currentDirectory, ref StartupInfoEx startupInfo,
         out ProcessInformation processInformation);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObjectW(IntPtr jobAttributes, string name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr jobObjectInformation, uint jobObjectInformationLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(IntPtr thread);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
@@ -541,4 +1240,32 @@ internal static class AppContainerProof
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);
+
+    [DllImport("fwpuclnt.dll", CharSet = CharSet.Unicode)]
+    private static extern uint FwpmEngineOpen0(string serverName, uint authnService, IntPtr authIdentity,
+        ref FwpmSession0 session, out IntPtr engineHandle);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmEngineClose0(IntPtr engineHandle);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmSubLayerAdd0(IntPtr engineHandle, ref FwpmSubLayer0 subLayer, IntPtr securityDescriptor);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmFilterAdd0(IntPtr engineHandle, ref FwpmFilter0 filter, IntPtr securityDescriptor, out ulong id);
+
+    [DllImport("FirewallAPI.dll")]
+    private static extern uint NetworkIsolationGetAppContainerConfig(out uint count, out IntPtr appContainerSids);
+
+    [DllImport("FirewallAPI.dll")]
+    private static extern uint NetworkIsolationSetAppContainerConfig(uint count, IntPtr appContainerSids);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertStringSidToSidW(string stringSid, out IntPtr sid);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetProcessHeap();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool HeapFree(IntPtr heap, uint flags, IntPtr memory);
 }

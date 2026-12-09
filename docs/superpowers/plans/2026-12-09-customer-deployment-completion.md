@@ -31,6 +31,8 @@ Complete each phase, inspect its code and evidence, then record a review before 
 
 **Phase 1 Review: NETWORK GATE INCOMPLETE.** The temporary no-capability AppContainer blocked direct IPv4/IPv6 TCP, external UDP DNS, and system DNS. The parent and child shared the same AppContainer SID. A byte-identical copy of Claude Code returned version `2.1.218` after an explicit test-folder ACL. A sample project directory supported read/write after a separate ACL. The user's actual `.claude` profile was absent. The local HTTP relay TCP connection timed out, and a loopback UDP datagram reached the fixture. Temporary profile and files were removed. No firewall rules or loopback exemptions were installed. A signed Windows service and WFP prototype must prove an AppContainer-SID-scoped allow rule for TCP to the relay's loopback port and a block rule for every other TCP and UDP flow. If a scoped WFP rule cannot narrow the loopback exemption safely, Windows deployment remains blocked.
 
+**WFP feasibility harness (2026-12-10):** Added an opt-in `--wfp` path to the reversible AppContainer harness. It uses a random package SID, exact loopback TCP permit and package-scoped IPv4/IPv6 deny filters in a dynamic WFP session, snapshots and restores loopback exemptions, kills the restricted process tree if the harness exits, and validates one-click recovery after a simulated interrupted run. Independent review approved the implementation for an isolated ephemeral hosted Windows runner. Local execution remains unavailable because this Windows 11 account is not elevated. The hosted elevated WFP behavior run is pending. Even after that run passes, production filter persistence, service failure and reboot handling, and local customer acceptance remain open.
+
 ## Phase 2: Shared SOCKS5 and health core
 
 **Deliverable:** A platform-neutral, tested SOCKS5 parser, secret storage contract, HTTP CONNECT bridge, health lease, and recovery state machine.
@@ -114,7 +116,7 @@ Four ways to provide the Windows linker were reviewed: install Visual Studio Bui
 
 ## Current status
 
-- Phase 1: AppContainer identity, Claude CLI startup using a scoped executable ACL, sample-project read/write, and external direct-network blocking are verified. The loopback TCP relay is unreachable and loopback UDP is reachable. An elevated WFP relay and deny proof is still required.
+- Phase 1: AppContainer identity, Claude CLI startup using a scoped executable ACL, sample-project read/write, and external direct-network blocking are verified. The loopback TCP relay is unreachable and loopback UDP is reachable. An opt-in dynamic WFP proof is implemented and independently reviewed for an isolated hosted runner. Its elevated behavior run and local Windows 11 acceptance are pending.
 - Phase 2: the pinned Rust 1.100.1 core parses SOCKS5 URLs, zeroizes stored credentials, implements the async SOCKS5 TCP connector, and provides an authenticated loopback HTTP CONNECT relay with a generation-bound health lease. Windows and Apple Silicon Rust CI and Windows source verification passed for commit `f8256fc`. Client integration, live dual-witness egress checks, and network-level trip/recovery remain unverified.
 - Phase 3: not complete. Existing preview only protects client-launched sessions.
 - Phase 4: not started. No Mac or Apple signing identity is present on this host.

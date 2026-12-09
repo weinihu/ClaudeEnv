@@ -1,0 +1,19 @@
+# Temporary Windows WFP feasibility proof
+
+`work/windows-isolation/AppContainerProof.cs` retains the original non-elevated AppContainer feasibility run and adds an optional temporary WFP proof behind `--wfp`. The WFP mode creates one random AppContainer profile and one dynamic Filtering Platform Engine session. The session adds package-scoped block filters at the IPv4 and IPv6 ALE connect authorization layers, plus an exact IPv4 TCP permit for the temporary loopback relay address and port. The permit and block filters are hard actions. Within the private sublayer, the exact permit has a higher weight than the package block. The sublayer and session are unique to the run, and the session removes its filters when it closes.
+
+The hosted Windows workflow runs the deterministic filter-plan and x64 structure-layout self-tests, injects a normal exception after filter installation to check `finally` cleanup, terminates the proof process after filter installation to leave a recovery record, runs the one-click recovery command, and then runs the behavior proof. The proof fails unless the AppContainer reaches the relay, cannot reach a second loopback TCP listener, cannot deliver a UDP datagram to a loopback listener, and retains its AppContainer SID in a child process. It checks external IPv4 and IPv6 TCP, UDP DNS, and system DNS. An ordinary process must retain direct loopback and IPv4 TCP access before and after the policy. The assertions make filter precedence an observed runner result. A failed relay permit or a reachable blocked endpoint fails the proof.
+
+The `--wfp` mode refuses before mutation when its process is not elevated. It snapshots the current loopback exemption SID and attribute list, stores recovery data under `%ProgramData%\ClaudeEnv-Wfp-Proof`, then adds only the temporary SID. A named global mutex serializes loopback-list updates by ClaudeEnv proof and recovery processes. Cleanup re-reads the current list and removes only that SID, preserving other entries present at cleanup. The Windows API replaces the complete exemption list, so unrelated software that changes it without using the same mutex can still race with a write. The hosted proof runs on an isolated runner, and production use of this machine-wide exemption needs a coordinated Windows guard design. The AppContainer process is created suspended and assigned to a Job Object with `KILL_ON_JOB_CLOSE` before it resumes, so it and its descendants exit when the harness closes unexpectedly. WFP filters belong to a dynamic engine session and disappear when that session closes. This harness does not test reboot-persistent filters.
+
+If a run is interrupted, use the recovery command printed by the harness:
+
+```powershell
+.\AppContainerProof.exe --recover "C:\path\from\the\printed\recovery\state.txt"
+```
+
+The recovery command requires elevation and accepts only a state file in the dedicated recovery directory with a validated temporary profile name and test path. It removes the temporary SID from the current loopback exemption list, deletes the temporary profile and files, and removes the recovery record. The harness never starts, stops, or modifies an unrelated proxy process.
+
+This remains a feasibility proof. A successful GitHub hosted run does not establish local Windows 11 acceptance, customer workflow compatibility, persistent enforcement, or production protection.
+
+The native interop declarations were checked against the [Microsoft WFP type reference](https://learn.microsoft.com/en-us/windows/win32/api/fwpmtypes/), the [filter condition identifiers](https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-condition-identifiers-), and the maintained [Windows SDK headers in Win32Metadata](https://github.com/microsoft/win32metadata/tree/main/generation/WinSDK/RecompiledIdlHeaders/um). Microsoft documents that the loopback exemption API is intended for debugging. It remains confined to this temporary proof.

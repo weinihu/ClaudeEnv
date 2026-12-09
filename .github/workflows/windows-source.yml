@@ -26,3 +26,44 @@ jobs:
       - name: Verify source build, SOCKS5 fixtures, and local activation
         shell: pwsh
         run: .\work\sales\Test-WindowsSource.ps1
+
+      - name: Run elevated temporary AppContainer WFP proof
+        shell: pwsh
+        run: |
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = New-Object Security.Principal.WindowsPrincipal -ArgumentList $identity
+          if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'The WFP proof requires an elevated hosted Windows runner.'
+          }
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $proof = Join-Path $env:RUNNER_TEMP 'AppContainerProof.exe'
+          & $csc /nologo /warnaserror /target:exe "/out:$proof" work\windows-isolation\AppContainerProof.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Could not compile AppContainerProof.' }
+          & $proof --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'The deterministic WFP policy-plan test failed.' }
+          $recoveryDirectory = Join-Path $env:ProgramData 'ClaudeEnv-Wfp-Proof'
+          $before = @()
+          if (Test-Path $recoveryDirectory) { $before = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
+          & $proof --run (Get-Location).Path --wfp --inject-failure-after-policy
+          $injectedExit = $LASTEXITCODE
+          if ($injectedExit -ne 2) { throw "Injected cleanup run returned unexpected exit code $injectedExit." }
+          $after = @()
+          if (Test-Path $recoveryDirectory) { $after = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
+          if (Compare-Object $before $after) { throw 'Injected-failure cleanup left or removed recovery state unexpectedly.' }
+          & $proof --run (Get-Location).Path --wfp --simulate-interruption-after-policy
+          $interruptedExit = $LASTEXITCODE
+          if ($interruptedExit -ne 87) { throw "Interrupted-run simulation returned unexpected exit code $interruptedExit." }
+          $afterInterruption = @()
+          if (Test-Path $recoveryDirectory) { $afterInterruption = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
+          $createdRecoveryState = @($afterInterruption | Where-Object { $before -notcontains $_ })
+          $removedRecoveryState = @($before | Where-Object { $afterInterruption -notcontains $_ })
+          if ($createdRecoveryState.Count -ne 1 -or $removedRecoveryState.Count -ne 0) {
+            throw 'Interrupted-run simulation did not leave exactly one recovery record.'
+          }
+          & $proof --recover (Join-Path $recoveryDirectory $createdRecoveryState[0])
+          if ($LASTEXITCODE -ne 0) { throw 'One-click recovery of interrupted WFP proof failed.' }
+          $afterRecovery = @()
+          if (Test-Path $recoveryDirectory) { $afterRecovery = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
+          if (Compare-Object $before $afterRecovery) { throw 'Interrupted-run recovery did not restore the original recovery directory state.' }
+          & $proof --run (Get-Location).Path --wfp
+          if ($LASTEXITCODE -ne 0) { throw 'Elevated AppContainer WFP behavior proof failed.' }
