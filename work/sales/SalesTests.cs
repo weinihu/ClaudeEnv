@@ -95,8 +95,9 @@ internal static class SalesTests
         if (args.Length > 1 && args[1] == "static-connect") TestStaticProxyConnectivity(args[2]);
         if (args.Length > 1 && args[1] == "static-check")
         {
+            if (args.Length < 5) throw new ArgumentException("static-check requires a fixture port and expected exit IP.");
             var result = StaticProxyCheck.Run(ReadFixtureExit(args[2], args.Length > 3 ? Int32.Parse(args[3]) : 0),
-                "212.68.186.164").GetAwaiter().GetResult();
+                args[4]).GetAwaiter().GetResult();
             var matches = result.StartsWith("代理可用 · 出口符合预期", StringComparison.Ordinal);
             Console.WriteLine(matches ? "STATIC_PROXY_EGRESS=PASS" : "STATIC_PROXY_EGRESS=FAIL");
             Check(matches, "static proxy returns the expected exit on both endpoints");
@@ -133,7 +134,9 @@ internal static class SalesTests
             AwaitButton(apply);
             Check(!card.Visible && card.TextLength == 0 && proxy.Visible,
                 "valid card unlocks the proxy form. Status: " + status.Text);
-            Check(proxy.Enabled && proxy.TabStop, "proxy is ready for keyboard input");
+            Check(proxy.Enabled && proxy.TabStop,
+                "proxy is ready for keyboard input (enabled=" + proxy.Enabled + ", tabStop=" + proxy.TabStop +
+                ", focused=" + proxy.Focused + ", parentEnabled=" + proxy.Parent.Enabled + ")");
             Check(!String.IsNullOrWhiteSpace(state.Token) && saves == 1 && apply.Text == "一键部署并检测",
                 "activation is saved exactly once");
             Check(status.Text.Contains("静态代理"), "successful activation explains what is needed for setup");

@@ -46,11 +46,19 @@ try {
     )
 
     $policy = Join-Path $root 'policy.json'
-    foreach ($mode in @('', 'standalone-core', 'private-runtime', 'managed-claude', 'native-claude-version')) {
+    foreach ($mode in @('', 'standalone-core', 'private-runtime', 'managed-claude')) {
         $arguments = @($policy)
         if ($mode) { $arguments += $mode }
         Write-Host "Running Windows client mode $mode"
         Invoke-CheckedProcess -Executable $clientTests -Arguments $arguments
+    }
+
+    if (Get-Command claude.exe -ErrorAction SilentlyContinue) {
+        Write-Host 'Running Windows client mode native-claude-version'
+        Invoke-CheckedProcess -Executable $clientTests -Arguments @($policy, 'native-claude-version')
+    }
+    else {
+        Write-Host 'CLAUDE_NATIVE_VERSION=SKIPPED (Claude Code is not installed on this test runner)'
     }
 
     $nodeLicense = Join-Path $root 'node-v24.16.0-LICENSE.txt'
