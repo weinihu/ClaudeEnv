@@ -11,7 +11,12 @@ if ($nodeHash -ne 'B3094D0B49F9AD602262A9921551737BB97637C05DD357A06AE98188D7290
 }
 $NodeLicense = (Resolve-Path -LiteralPath $NodeLicense).Path
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$work = Split-Path $PSScriptRoot -Parent
+$repositoryAssets = Join-Path $PSScriptRoot 'lib'
+foreach ($assetName in @('NetworkSettings.ico', 'NetworkSettings-logo.png')) {
+    if (!(Test-Path -LiteralPath (Join-Path $repositoryAssets $assetName))) {
+        throw "Required repository asset is missing: $assetName"
+    }
+}
 $runtime = Join-Path $PSScriptRoot 'admin-node.exe.gz'
 if (!(Test-Path -LiteralPath $runtime)) {
     $inputStream = [IO.File]::OpenRead($node)
@@ -23,7 +28,7 @@ if (!(Test-Path -LiteralPath $runtime)) {
 }
 $common = @('/nologo','/codepage:65001','/optimize+','/platform:x64','/r:System.Drawing.dll',
     '/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll', '/r:System.IO.Compression.dll', '/r:System.Security.dll',
-    "/win32icon:$work\NetworkSettings.ico", "/resource:$work\NetworkSettings-logo.png,logo",
+    "/win32icon:$repositoryAssets\NetworkSettings.ico", "/resource:$repositoryAssets\NetworkSettings-logo.png,logo",
     "/resource:$runtime,node.exe.gz", "/resource:$NodeLicense,node-license.txt")
 foreach ($asset in @('admin-worker.mjs','license.mjs','policy.json')) {
     $common += "/resource:$PSScriptRoot\$asset,$asset"
