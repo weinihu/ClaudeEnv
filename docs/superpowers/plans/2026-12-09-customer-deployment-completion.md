@@ -108,7 +108,7 @@ Complete each phase, inspect its code and evidence, then record a review before 
 - Phase 3: not complete. Existing preview only protects client-launched sessions.
 - Phase 4: not started. No Mac or Apple signing identity is present on this host.
 - Phase 5: partial local Windows checks exist. Clean VM, messy-device matrix, adapter removal, and restore-under-crash need real acceptance.
-- Phase 6: public source repository `weinihu/ClaudeEnv` is active and the Windows CI run for commit `e31f340` passed. macOS CI, third-party source/license audit, signed artifacts, checksums, and customer Releases remain incomplete.
+- Phase 6: public source repository `weinihu/ClaudeEnv` is active and the Windows CI run for commit `b50f4e4` passed. `THIRD_PARTY_NOTICES.md` records the bundled Windows component versions, license files, and Mihomo source-material hashes. The corresponding source bundle is not included yet. macOS CI, signed artifacts, checksums, and customer Releases remain incomplete.
 
 ## Phase 1 review
 

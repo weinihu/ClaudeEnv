@@ -32,4 +32,4 @@ The verification script builds a standalone private-runtime preview and a local 
 - GitHub publishing: the public source repository and Windows CI are active. No customer Release has been published, and GitHub CLI has no authenticated account on the build machine.
 - Signing: Authenticode and Apple Developer ID signing credentials are not present in the project.
 
-The product design, staged implementation plan, Windows isolation review, and dated system audit are under `docs/`.
+The product design, staged implementation plan, Windows isolation review, and dated system audit are under `docs/`. Third-party versions, license texts, and the Mihomo source-material hashes are recorded in `THIRD_PARTY_NOTICES.md`.
