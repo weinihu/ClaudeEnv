@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, copy_bidirectional};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
@@ -17,6 +17,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const MAX_ACTIVE_SESSIONS: usize = 64;
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const PROXY_USERNAME: &str = "claudeenv";
 
 pub struct HttpConnectRelay {
@@ -94,15 +95,22 @@ impl HttpConnectRelay {
     pub fn proxy_url(&self) -> Zeroizing<String> {
         Zeroizing::new(format!(
             "http://{PROXY_USERNAME}:{}@{}",
-            self.access_token, self.local_addr
+            self.access_token.as_str(),
+            self.local_addr
         ))
     }
 
     pub async fn shutdown(mut self) -> Result<(), HttpConnectRelayError> {
         self.signal_shutdown();
-        if let Some(task) = self.task.take() {
-            task.await
-                .map_err(|_| HttpConnectRelayError::ShutdownFailed)?;
+        if let Some(mut task) = self.task.take() {
+            match tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return Err(HttpConnectRelayError::ShutdownFailed),
+                Err(_) => {
+                    task.abort();
+                    return Err(HttpConnectRelayError::ShutdownFailed);
+                }
+            }
         }
         Ok(())
     }
@@ -298,6 +306,7 @@ fn parse_http_connect(
     }
 
     let mut proxy_authorization = None;
+    let mut host_header = None;
     for line in lines {
         if line.is_empty() || line.starts_with([' ', '\t']) {
             return Err(ClientRequestError::InvalidRequest);
@@ -325,11 +334,28 @@ fn parse_http_connect(
             }
             proxy_authorization = Some(value.trim());
         }
+        if name.eq_ignore_ascii_case("host") {
+            if host_header.is_some() {
+                return Err(ClientRequestError::InvalidRequest);
+            }
+            host_header = Some(value.trim());
+        }
     }
 
     let authorization = proxy_authorization.ok_or(ClientRequestError::Unauthorized)?;
     validate_proxy_authorization(authorization, access_token)?;
-    parse_connect_destination(authority)
+    let destination = parse_connect_destination(authority)?;
+    let Some(host_header) = host_header else {
+        return if version == "HTTP/1.1" {
+            Err(ClientRequestError::InvalidRequest)
+        } else {
+            Ok(destination)
+        };
+    };
+    if parse_connect_destination(host_header)? != destination {
+        return Err(ClientRequestError::InvalidRequest);
+    }
+    Ok(destination)
 }
 
 fn validate_proxy_authorization(
@@ -339,6 +365,7 @@ fn validate_proxy_authorization(
     let (scheme, encoded_credentials) = authorization
         .split_once(' ')
         .ok_or(ClientRequestError::Unauthorized)?;
+    let encoded_credentials = encoded_credentials.trim_start_matches(' ');
     if !scheme.eq_ignore_ascii_case("basic") || encoded_credentials.is_empty() {
         return Err(ClientRequestError::Unauthorized);
     }

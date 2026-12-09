@@ -85,9 +85,9 @@ async fn authenticates_a_loopback_connect_and_forwards_it_through_socks5() {
     let mut client = tokio::net::TcpStream::connect(relay.local_addr())
         .await
         .unwrap();
+    let authorization = authorization_header(&relay).replace("Basic ", "basic    ");
     let request = format!(
-        "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n{}\r\n",
-        authorization_header(&relay)
+        "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n{authorization}\r\n"
     );
     client.write_all(request.as_bytes()).await.unwrap();
     let response = read_http_response(&mut client).await;
@@ -147,6 +147,114 @@ async fn rejects_non_connect_requests_before_touching_the_upstream() {
 }
 
 #[tokio::test]
+async fn requires_one_host_header_matching_the_connect_authority() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let relay = HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
+        .await
+        .unwrap();
+    let authorization = authorization_header(&relay);
+
+    for host_headers in [
+        "",
+        "Host: api.anthropic.com:443\r\nHost: api.anthropic.com:443\r\n",
+        "Host: other.example:443\r\n",
+        "Host: malformed authority\r\n",
+    ] {
+        let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+            .await
+            .unwrap();
+        let request =
+            format!("CONNECT api.anthropic.com:443 HTTP/1.1\r\n{host_headers}{authorization}\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let response = read_http_response(&mut client).await;
+        assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+    }
+
+    assert!(listener.accept().is_err());
+    relay.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_terminates_an_active_tunnel() {
+    let (proxy_address, server) = mock_socks5_server(|mut stream| {
+        let mut greeting = [0_u8; 3];
+        stream.read_exact(&mut greeting).unwrap();
+        stream.write_all(&[5, 0]).unwrap();
+        let mut request_header = [0_u8; 4];
+        stream.read_exact(&mut request_header).unwrap();
+        assert_eq!(request_header, [5, 1, 0, 3]);
+        let mut length = [0_u8; 1];
+        stream.read_exact(&mut length).unwrap();
+        let mut target = vec![0_u8; usize::from(length[0]) + 2];
+        stream.read_exact(&mut target).unwrap();
+        stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+
+        let mut payload = [0_u8; 1];
+        assert_eq!(stream.read(&mut payload).unwrap(), 0);
+    });
+    let relay = HttpConnectRelay::start(
+        unauthenticated_endpoint(proxy_address),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+        .await
+        .unwrap();
+    let request = format!(
+        "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n{}\r\n",
+        authorization_header(&relay)
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    let response = read_http_response(&mut client).await;
+    assert!(response.starts_with("HTTP/1.1 200 Connection Established\r\n"));
+    let shutdown_started = std::time::Instant::now();
+
+    relay.shutdown().await.unwrap();
+
+    assert!(shutdown_started.elapsed() < Duration::from_secs(1));
+    let mut probe = [0_u8; 1];
+    assert_eq!(client.read(&mut probe).await.unwrap(), 0);
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_cancels_a_stalled_socks5_handshake() {
+    let (proxy_address, server) = mock_socks5_server(|mut stream| {
+        let mut greeting = [0_u8; 3];
+        stream.read_exact(&mut greeting).unwrap();
+        let mut response = [0_u8; 2];
+        let _ = stream.read_exact(&mut response);
+    });
+    let relay = HttpConnectRelay::start(
+        unauthenticated_endpoint(proxy_address),
+        Duration::from_secs(10),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+        .await
+        .unwrap();
+    let request = format!(
+        "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n{}\r\n",
+        authorization_header(&relay)
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    let shutdown_started = std::time::Instant::now();
+
+    relay.shutdown().await.unwrap();
+
+    assert!(shutdown_started.elapsed() < Duration::from_secs(1));
+    let mut response = [0_u8; 1];
+    assert_eq!(client.read(&mut response).await.unwrap(), 0);
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn closes_clients_that_do_not_finish_http_headers_in_time() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -166,6 +274,28 @@ async fn closes_clients_that_do_not_finish_http_headers_in_time() {
     let response = read_http_response(&mut client).await;
 
     assert!(response.starts_with("HTTP/1.1 408 Request Timeout\r\n"));
+    assert!(listener.accept().is_err());
+    relay.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejects_oversized_http_headers_without_connecting_upstream() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = unauthenticated_endpoint(listener.local_addr().unwrap());
+    let relay = HttpConnectRelay::start(endpoint, Duration::from_secs(2), Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let mut client = tokio::net::TcpStream::connect(relay.local_addr())
+        .await
+        .unwrap();
+    let mut oversized_headers = b"CONNECT api.anthropic.com:443 HTTP/1.1\r\n".to_vec();
+    oversized_headers.extend(std::iter::repeat_n(b'A', 9000));
+    client.write_all(&oversized_headers).await.unwrap();
+    let response = read_http_response(&mut client).await;
+
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
     assert!(listener.accept().is_err());
     relay.shutdown().await.unwrap();
 }
