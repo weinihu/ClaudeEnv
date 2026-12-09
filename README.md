@@ -2,6 +2,8 @@
 
 ClaudeEnv currently contains a Windows .NET Framework client, a card licensing service, SOCKS5 routing prototypes, and a Windows isolation feasibility harness. The supported customer release is still the Clash-based Windows v2.4 build. The private Mihomo and managed Claude session are Windows-only v2.6 preview features.
 
+The source repository is [github.com/weinihu/ClaudeEnv](https://github.com/weinihu/ClaudeEnv). Each push to `main` runs the Windows source and fixture workflow in `.github/workflows/windows-source.yml`.
+
 ## Current protection boundary
 
 The released client sets the current user's proxy environment and Clash rules. The v2.6 preview routes and monitors Claude Code sessions launched by the preview, then terminates that managed process tree when its route health check trips. Neither build installs an operating-system per-application egress guard. A Claude process launched outside the managed session can still use its ordinary network path.

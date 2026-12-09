@@ -42,6 +42,14 @@ A per-package loopback exemption may be required for the allowed relay flow. Mic
 
 Do not claim per-application fail-closed protection until the WFP proof covers TCP, UDP, IPv4, IPv6, DNS, browser traffic, child processes, and guard-service failure on an elevated Windows test machine. The next prototype must first verify WFP rule precedence against AppContainer's built-in network checks, loopback TCP relay, blocking all other loopback TCP/UDP, blocked external traffic, unrelated-app direct access, persistent-filter behavior across service stop and reboot, preserving existing loopback exemptions, and precise cleanup. If the scoped WFP rule cannot safely narrow loopback, the Windows architecture is still blocked.
 
+## Microsoft API references
+
+- WFP layer and condition availability: https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-conditions-available-at-each-filtering-layer
+- `FWPM_CONDITION_ALE_PACKAGE_ID` is the AppContainer SID condition: https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-condition-identifiers-
+- Persistent filters are loaded by Base Filtering Engine startup: https://learn.microsoft.com/en-us/windows/win32/api/fwpmu/nf-fwpmu-fwpmfilteradd0
+- AppContainer loopback allow list is documented for debugging: https://learn.microsoft.com/en-us/windows/win32/api/networkisolation/nf-networkisolation-networkisolationsetappcontainerconfig
+- `FWP_CONDITION_FLAG_IS_LOOPBACK` applies to packet and transport layers. It is not among the ALE connect conditions: https://learn.microsoft.com/en-us/windows-hardware/drivers/network/filtering-condition-flags
+
 ## Reproduction
 
 From the project root, compile with the inbox .NET Framework compiler:

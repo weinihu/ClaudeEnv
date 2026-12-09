@@ -966,8 +966,8 @@ internal sealed class SalesWindow : Form
         finally
         {
             LayoutState(false);
-            apply.Enabled = true;
             formPanel.Enabled = true;
+            apply.Enabled = true;
             if (NeedsActivation) card.Focus();
             else if (proxy.Visible) proxy.Focus();
             else apply.Focus();
@@ -1096,11 +1096,11 @@ internal sealed class SalesWindow : Form
             foreach (var value in values.Where(value => value.Text == "检测中…")) Set(value, "未检测", Muted);
             if (!String.IsNullOrWhiteSpace(state.Token)) card.Clear();
             LayoutState(editProxyMode);
+            formPanel.Enabled = true;
+            savedPanel.Enabled = true;
             apply.Enabled = true;
             guardedBrowse.Enabled = true;
             launchClaude.Enabled = true;
-            formPanel.Enabled = true;
-            savedPanel.Enabled = true;
             if (card.Visible && String.IsNullOrWhiteSpace(state.Token)) card.Focus();
             else if (proxy.Visible && status.ForeColor == Warning) proxy.Focus();
             else apply.Focus();
