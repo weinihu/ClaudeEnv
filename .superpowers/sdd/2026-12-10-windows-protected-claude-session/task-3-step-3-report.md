@@ -39,22 +39,22 @@ The fixture now late-binds the exact Step 4 API contract. It creates runtime pro
 
 Added typed exception assertions that unwrap reflection exceptions. Parser/package/path/hash validation expects InvalidDataException and service/image conflicts expect InvalidOperationException. Fake proxies now reject unknown interface methods. Added explicit mismatched installed-image and mismatched restore-identity cases with mutation counters and preserved state checks. Build succeeded. Focused executable RED remains at the first missing production type:
 
-`	ext
+```text
 System.InvalidOperationException: Production API missing: ProtectionServiceInstallRequest
    在 ProtectionServiceInstallTests.Run()
    在 SalesTests.Run(String[] args)
    在 SalesTests.Main(String[] args)
 EXIT 1
-`
+```
 
 ## Operation-order review updates
 
 Added cross-boundary operation order assertions for new install, idempotent install, and restore. Added exact-name/path/account registration with mismatched digest to the install conflict matrix, requiring unchanged registration and image state with no mutations. Restore installed-image mismatch now specifically requires InvalidOperationException. The fixture also checks manifest field values and read-only properties. Build succeeded. The focused executable remains red at the first missing API:
 
-`	ext
+```text
 System.InvalidOperationException: Production API missing: ProtectionServiceInstallRequest
    在 ProtectionServiceInstallTests.Run()
    在 SalesTests.Run(String[] args)
    在 SalesTests.Main(String[] args)
 EXIT 1
-`
+```
