@@ -1,0 +1,31 @@
+# Task 3 Step 3 report
+
+## Scope and implementation
+
+Added the `--protection-service-install` SalesTests entry point, registered it in `Test-WindowsSource.ps1`, and compiled its fixture source only into the test executable under `PROTECTION_SERVICE_INSTALL_TESTS`. The fixture source has deterministic in-memory fake SCM and file-store boundaries and uses reflection to resolve the future production request and installer APIs, keeping the harness compilable while those APIs are absent. The production build source list was not changed because Step 4 production API sources do not exist yet.
+
+## Verification
+
+Built the client and test executable with the existing .NET Framework compiler using:
+
+`powershell -NoProfile -ExecutionPolicy Bypass -File work/sales/build.ps1 -StandaloneTrial -PrivateRuntimePreview -Output "$env:TEMP\claude-service-preview.exe" -TestsOutput "$env:TEMP\claude-service-tests.exe"`
+
+Build completed successfully. Ran:
+
+`& "$env:TEMP\claude-service-tests.exe" --protection-service-install`
+
+Expected assertion RED, since Step 4 production API is absent:
+
+```text
+System.InvalidOperationException: Production API missing: ProtectionServiceInstallRequest
+   在 ProtectionServiceInstallTests.Run()
+   在 SalesTests.Run(String[] args)
+   在 SalesTests.Main(String[] args)
+EXIT 1
+```
+
+No real service, elevation, WFP, proxy, firewall, DNS, or loopback settings were touched.
+
+## Remaining Step 4 dependency
+
+The full contract cases cannot exercise production behavior until `ProtectionServiceInstallRequest`, `ProtectionServicePackage`, `IProtectionServiceOperations`, and `ProtectionServiceInstaller` are added. The current focused mode proves the test executable builds and fails at the intended executable assertion.
