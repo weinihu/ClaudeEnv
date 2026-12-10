@@ -14,9 +14,11 @@ internal sealed class ProtectionServiceFileStore : IProtectionServiceFileStore
         FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
     private const int GenericWriteOrAll = 0x50000000;
     private const string CleanupStream = ":ClaudeEnvProtectionCleanup";
-    private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
+    private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000, DeleteAccess = 0x00010000;
     private const uint OpenExisting = 3, OpenAlways = 4;
+    private const uint OpenReparsePoint = 0x00200000;
     private const int FileNotFound = 2;
+    private const int FileDispositionInformation = 4;
     private static readonly SecurityIdentifier Administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
     private static readonly SecurityIdentifier SystemAccount = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier TrustedInstaller = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
@@ -89,11 +91,20 @@ internal sealed class ProtectionServiceFileStore : IProtectionServiceFileStore
 
     public void DeleteOwnedFile(string path)
     {
-        var bytes = Read(path);
-        if (bytes == null) return;
-        if (!package.MatchesImage(bytes))
-            throw new InvalidOperationException("The installed protection service image changed during setup.");
-        File.Delete(package.ImagePath);
+        AssertImagePath(path);
+        if (!CheckInstallRoot()) return;
+
+        using (var image = OpenImageForDeletion(package.ImagePath))
+        {
+            if (image == null) return;
+            AssertRestricted(File.GetAccessControl(package.ImagePath, AccessControlSections.Access | AccessControlSections.Owner), false);
+            var hash = ProtectionServicePackage.HashImage(image);
+            if (!String.Equals(hash, package.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The installed protection service image changed during setup.");
+            if (!MatchesCleanupReceipt(package.ImagePath, package.Sha256))
+                throw new InvalidOperationException("The installed protection service image has no matching cleanup receipt.");
+            DeleteOpenImage(image);
+        }
     }
 
     public void RecordPendingCleanup(string path)
@@ -179,6 +190,43 @@ internal sealed class ProtectionServiceFileStore : IProtectionServiceFileStore
         return new FileStream(package.ImagePath, FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
+    internal static FileStream OpenImageForDeletion(string path)
+    {
+        var handle = CreateFile(path, GenericRead | DeleteAccess, (uint)FileShare.Read,
+            IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            var error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            if (error == FileNotFound || error == 3) return null;
+            throw new Win32Exception(error, "Open the verified protection service image for deletion.");
+        }
+
+        try
+        {
+            ByHandleFileInformation information;
+            if (!GetFileInformationByHandle(handle, out information))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Inspect the verified protection service image.");
+            if ((information.FileAttributes & ((uint)FileAttributes.Directory | (uint)FileAttributes.ReparsePoint)) != 0)
+                throw new InvalidOperationException("The protection service image has an unexpected filesystem type.");
+            return new FileStream(handle, FileAccess.Read);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    internal static void DeleteOpenImage(FileStream image)
+    {
+        if (image == null) throw new ArgumentNullException("image");
+        var disposition = new FileDispositionInfo { DeleteFile = 1 };
+        if (!SetFileInformationByHandle(image.SafeFileHandle, FileDispositionInformation,
+            ref disposition, (uint)Marshal.SizeOf(typeof(FileDispositionInfo))))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Delete the verified protection service image.");
+    }
+
     private bool CheckInstallRoot()
     {
         for (var parent = Directory.GetParent(package.InstallRoot); parent != null; parent = parent.Parent)
@@ -256,4 +304,37 @@ internal sealed class ProtectionServiceFileStore : IProtectionServiceFileStore
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
         uint disposition, uint flags, IntPtr template);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileDispositionInfo
+    {
+        public byte DeleteFile;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public uint CreationTimeLow;
+        public uint CreationTimeHigh;
+        public uint LastAccessTimeLow;
+        public uint LastAccessTimeHigh;
+        public uint LastWriteTimeLow;
+        public uint LastWriteTimeHigh;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandle", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation information);
+
+    [DllImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int informationClass,
+        ref FileDispositionInfo information, uint informationLength);
 }

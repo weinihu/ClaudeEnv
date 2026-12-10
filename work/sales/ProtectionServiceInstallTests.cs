@@ -187,6 +187,24 @@ internal static class ProtectionServiceInstallTests
             execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy });
             AssertOrder(order, "Query", "Read", "RecordPendingCleanup", "Remove", "DeleteOwnedFile");
 
+            files.SeedFile(path, bytes);
+            fileType.GetMethod("RecordPendingCleanup").Invoke(fileProxy, new object[] { path });
+            files.FailBefore = "WriteAtomic";
+            order.Clear();
+            ExpectFailure(delegate { execute.Invoke(null, new[] { install, package, scmProxy, fileProxy }); }, typeof(IOException), "staging failure after orphan cleanup was swallowed");
+            AssertOrder(order, "Query", "Read", "HasPendingCleanup", "DeleteOwnedFile", "WriteAtomic");
+            Assert(scm.GetService("ClaudeProtectionFixture") == null && files.GetFile(path) == null,
+                "failed install after stale-image cleanup left partial state");
+            files.FailBefore = null;
+            order.Clear();
+            execute.Invoke(null, new[] { install, package, scmProxy, fileProxy });
+            AssertOrder(order, "Query", "Read", "WriteAtomic", "Install", "Start");
+            Assert(scm.GetService("ClaudeProtectionFixture") != null && BytesEqual(bytes, files.GetFile(path)),
+                "retry after stale-image cleanup and staging failure did not recover");
+            order.Clear();
+            execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy });
+            AssertOrder(order, "Query", "Read", "RecordPendingCleanup", "Stop", "Remove", "DeleteOwnedFile");
+
             scm.FailBefore = "Install";
             order.Clear();
             ExpectFailure(delegate { execute.Invoke(null, new[] { install, package, scmProxy, fileProxy }); }, typeof(IOException), "install failure was swallowed");
@@ -221,6 +239,28 @@ internal static class ProtectionServiceInstallTests
         var moved = file + ".moved";
         try
         {
+            var openForDeletion = typeof(ProtectionServiceFileStore).GetMethod("OpenImageForDeletion", BindingFlags.NonPublic | BindingFlags.Static);
+            var deleteOpenImage = typeof(ProtectionServiceFileStore).GetMethod("DeleteOpenImage", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert(openForDeletion != null && deleteOpenImage != null, "verified deletion handle API is missing");
+            File.WriteAllBytes(file, new byte[] { 4, 5, 6 });
+            using (var image = (FileStream)openForDeletion.Invoke(null, new object[] { file }))
+            {
+                File.WriteAllBytes(moved, new byte[] { 9, 9, 9 });
+                try
+                {
+                    File.Move(file, file + ".replaced");
+                    throw new InvalidOperationException("open deletion handle allowed the verified image path to be replaced");
+                }
+                catch (IOException) { }
+                var lockedBytes = new byte[3];
+                image.Position = 0;
+                Assert(image.Read(lockedBytes, 0, lockedBytes.Length) == lockedBytes.Length &&
+                    BytesEqual(new byte[] { 4, 5, 6 }, lockedBytes), "verified image changed while deletion handle was open");
+                deleteOpenImage.Invoke(null, new object[] { image });
+            }
+            Assert(!File.Exists(file), "handle-based deletion did not remove the verified image");
+            File.Delete(moved);
+
             var command = "\"" + file + "\"";
             Assert(WindowsProtectionServiceOperations.MatchesImageCommand(command, file), "exact quoted SCM command rejected");
             foreach (var invalid in new[] { file, command + " --extra", "\"" + file.ToUpperInvariant() + "\"" })

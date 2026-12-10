@@ -109,6 +109,8 @@ Review native struct layouts, persistent state ownership, cleanup order, process
 - Create: `work/sales/ProtectionService.cs`
 - Create: `work/sales/ProtectionServiceInstaller.cs`
 - Create: `work/sales/ProtectionServicePackage.cs`
+- Create: `work/sales/WindowsProtectionServiceOperations.cs`
+- Create: `work/sales/ProtectionServiceFileStore.cs`
 - Create: `work/sales/ProtectionPipeServer.cs`
 - Create: `work/sales/ProtectionHostClient.cs`
 - Create: `work/sales/ProtectionBroker.cs`
@@ -143,7 +145,7 @@ Add a strict setup-action parser that accepts only one argument, either `install
 
 Add `--protection-service-install` to `SalesTests` and run it from `Test-WindowsSource.ps1`. The observable Service Control Manager fixture verifies unknown/extra action arguments are rejected, caller-supplied names and paths are rejected, image hash mismatch is rejected before SCM mutation, matching install is idempotent, conflicting service entries survive, and restore removes only the fixture service and its registered binary.
 
-- [ ] **Step 4: Install the one-time Windows service**
+- [x] **Step 4: Install the one-time Windows service**
 
 Use the signed service binary under `%ProgramFiles%\ClaudeEnv`, exact service name `ClaudeEnvProtection`, LocalSystem logon, and automatic start. The dedicated elevated setup helper creates this service only when the embedded package manifest's fixed path and SHA-256 match. Restore stops only this service, removes its service registration, deletes its install directory, and removes product-owned profiles, WFP state, ACL entries, and recovery records. Restore leaves the machine-wide loopback exemption list unchanged.
 
