@@ -85,8 +85,10 @@ jobs:
           if (Test-Path $recoveryDirectory) { $afterRecovery = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
           if (Compare-Object $before $afterRecovery) { Stop-WfpStage "Interrupted-run recovery did not restore the recovery directory. Before=[$($before -join ',')], after=[$($afterRecovery -join ',')]." }
           Write-WfpStage 'One-click recovery restored the recovery directory after abrupt process termination.'
-          $behaviorOutput = & $proof --run (Get-Location).Path --wfp 2>&1
-          $behaviorExit = $LASTEXITCODE
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Elevated behavior harness output. $($behaviorOutput -join ' | ')"
-          if ($behaviorExit -ne 0) { Stop-WfpStage "Elevated AppContainer WFP behavior proof failed with exit code $behaviorExit. Harness output=[$($behaviorOutput -join ' | ')]." }
-          Write-WfpStage 'Elevated WFP behavior and cleanup proof passed.'
+          try {
+            & .\work\windows-isolation\Test-AppContainerDns.ps1 -ProofPath $proof -ProjectRoot (Get-Location).Path -Wfp
+          } catch {
+            Stop-WfpStage "Elevated AppContainer WFP behavior or DNS Client trace proof failed. $($_.Exception.Message)"
+          }
+          if ($LASTEXITCODE -ne 0) { Stop-WfpStage "Elevated AppContainer WFP behavior proof exited with code $LASTEXITCODE." }
+          Write-WfpStage 'Elevated WFP behavior, DNS Client trace, and cleanup proof passed.'

@@ -828,7 +828,10 @@ internal static class AppContainerProof
         lines.Add("Direct IPv4 TCP=" + TryTcpConnect("1.1.1.1", 443));
         lines.Add("Direct IPv6 TCP=" + TryTcpConnect("2606:4700:4700::1111", 443));
         lines.Add("Direct UDP DNS=" + TryUdpDnsQuery("1.1.1.1", "example.com"));
-        lines.Add("System DNS lookup=" + TryDnsLookup(Guid.NewGuid().ToString("N") + ".example.com"));
+        var systemDnsQueryName = Guid.NewGuid().ToString("N") + ".example.com";
+        lines.Add("AppContainer process ID=" + Process.GetCurrentProcess().Id);
+        lines.Add("System DNS query name=" + systemDnsQueryName);
+        lines.Add("System DNS lookup=" + TryDnsLookup(systemDnsQueryName));
         lines.Add("Claude Code version=" + TryClaudeVersion(claudePath));
 
         File.WriteAllLines(Path.Combine(testRoot, "parent.txt"), lines.ToArray(), Encoding.UTF8);
