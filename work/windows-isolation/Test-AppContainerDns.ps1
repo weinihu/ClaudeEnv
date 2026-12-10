@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ProjectRoot,
 
-    [switch]$Wfp
+    [switch]$Wfp,
+
+    [switch]$NoLoopbackExemption
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +18,8 @@ $xmlPath = Join-Path $traceDirectory ($sessionName + '.xml')
 $summaryPath = Join-Path $traceDirectory ($sessionName + '.summary.txt')
 $traceStarted = $false
 $failure = $null
+$proofOutput = @()
+$etwOutput = @()
 
 function Get-ReportValue {
     param(
@@ -43,6 +47,10 @@ function Add-StepSummary {
 }
 
 try {
+    if ($NoLoopbackExemption -and !$Wfp) {
+        throw 'The no-loopback-exemption probe requires --wfp mode.'
+    }
+
     if ($Wfp) {
         if ($env:GITHUB_ACTIONS -ne 'true') {
             throw 'DNS trace capture is restricted to the isolated GitHub Actions runner.'
@@ -66,10 +74,12 @@ try {
     if ($Wfp) {
         $proofArguments += '--wfp'
     }
+    if ($NoLoopbackExemption) {
+        $proofArguments += '--wfp-no-loopback-exemption'
+    }
 
     $proofOutput = @(& (Resolve-Path -LiteralPath $ProofPath).Path @proofArguments 2>&1 | ForEach-Object { $_.ToString() })
     $proofExitCode = $LASTEXITCODE
-    $proofOutput | ForEach-Object { Write-Output $_ }
 
     $queryName = Get-ReportValue -OutputLines $proofOutput -Name 'System DNS query name'
     if ($queryName -notmatch '^[a-f0-9]{32}\.example\.com$') {
@@ -197,7 +207,7 @@ try {
     if ($foreignProcessEvents -ne 0 -or $reportedProcessEvents -eq 0) {
         foreach ($eventSummary in $matchingEventSummaries) {
             Add-StepSummary "- $eventSummary"
-            Write-Output $eventSummary
+            $etwOutput += $eventSummary
         }
         throw "The DNS Client ETW trace contains matching query events without an unambiguous AppContainer caller PID $clientProcessId."
     }
@@ -216,14 +226,14 @@ try {
     if ($unexpectedNetworkEvidence) {
         foreach ($eventSummary in $matchingEventSummaries) {
             Add-StepSummary "- $eventSummary"
-            Write-Output $eventSummary
+            $etwOutput += $eventSummary
         }
         throw "The DNS Client ETW trace recorded a network query, response, or unclassified completion for $queryName. Query statuses=[$($completedStatuses -join ',')]."
     }
 
     Add-StepSummary "Windows DNS Client ETW recorded $initiatedQueryCount matched local-only query initiation and completion event(s) for AppContainer process $clientProcessId with zero lost trace events."
     Add-StepSummary "- Completion statuses: $($completedStatuses -join ', ') (5=access denied, 87=invalid parameter). Every matching initiation reported IsNetworkQuery=0."
-    Write-Output "Windows DNS Client ETW matched the AppContainer PID $clientProcessId, paired every query type, and lost no events. Completion statuses: $($completedStatuses -join ',')."
+    $etwOutput += "Windows DNS Client ETW matched the AppContainer PID $clientProcessId, paired every query type, and lost no events. Completion statuses: $($completedStatuses -join ',')."
 }
 catch {
     $failure = $_.Exception.Message
@@ -255,6 +265,10 @@ finally {
     }
 }
 
+$proofOutput | ForEach-Object { Write-Output $_ }
+$etwOutput | ForEach-Object { Write-Output $_ }
 if ($failure) {
     throw $failure
 }
+
+Write-Output 'CLAUDEENV_DNS_ETW_PASS'

@@ -96,3 +96,36 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { Stop-WfpStage "Elevated AppContainer WFP behavior proof exited with code $LASTEXITCODE." }
           Write-WfpStage 'Elevated WFP behavior, DNS Client trace, and cleanup proof passed.'
+          try {
+            $noExemptionOutput = @(& .\work\windows-isolation\Test-AppContainerDns.ps1 -ProofPath $proof -ProjectRoot (Get-Location).Path -Wfp -NoLoopbackExemption 2>&1 | ForEach-Object { $_.ToString() })
+          } catch {
+            Stop-WfpStage "The no-exemption WFP/DNS proof failed. $($_.Exception.Message)"
+          }
+          $noExemptionExit = $LASTEXITCODE
+          $noExemptionReport = $noExemptionOutput -join ' | '
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Experimental no-exemption WFP/ETW output. $noExemptionReport"
+          if ($noExemptionExit -ne 0) { Stop-WfpStage "The no-exemption WFP/DNS proof exited with code $noExemptionExit. $noExemptionReport" }
+          $relayOutcomeLines = @($noExemptionOutput | Where-Object {
+            $_ -ceq 'Experimental exact relay TCP without a loopback exemption=unavailable-on-both-attempts.'
+          })
+          if ($relayOutcomeLines.Count -ne 1) { Stop-WfpStage "The no-exemption run must contain exactly one precise relay outcome marker. $noExemptionReport" }
+          $relayBlocked = $relayOutcomeLines.Count -eq 1
+          $dnsTracePassed = @($noExemptionOutput | Where-Object { $_ -ceq 'CLAUDEENV_DNS_ETW_PASS' }).Count -eq 1
+          $adapterLoopbackPassed = @($noExemptionOutput | Where-Object { $_ -ceq 'Experimental in-container adapter loopback TCP=connected.' }).Count -eq 1
+          $unpermittedAdapterBlocked = @($noExemptionOutput | Where-Object { $_ -ceq 'Unpermitted same-AppContainer loopback port=blocked (SocketException-AccessDenied).' -or $_ -ceq 'Unpermitted same-AppContainer loopback port=blocked (timeout).' }).Count -eq 1
+          $relayHealthPassed = @($noExemptionOutput | Where-Object { $_ -ceq 'Host relay listener health control=passed after the AppContainer denial probes.' }).Count -eq 1
+          $guardPassed = @($noExemptionOutput | Where-Object { $_ -ceq 'Experimental no-exemption WFP guard checks=passed.' }).Count -eq 1
+          $loopbackUnchanged = @($noExemptionOutput | Where-Object { $_ -ceq 'Experimental loopback exemption list=unchanged.' }).Count -eq 1
+          $cleanupPassed = @($noExemptionOutput | Where-Object { $_ -ceq 'Experimental no-exemption cleanup=passed.' }).Count -eq 1
+          if (!$dnsTracePassed) { Stop-WfpStage "The no-exemption DNS ETW helper did not report successful trace verification and file cleanup. $noExemptionReport" }
+          if (!$adapterLoopbackPassed) { Stop-WfpStage "The no-exemption run did not confirm cross-process loopback access to the in-container adapter. $noExemptionReport" }
+          if (!$unpermittedAdapterBlocked) { Stop-WfpStage "The no-exemption run did not confirm that another same-AppContainer port remained blocked. $noExemptionReport" }
+          if (!$relayHealthPassed) { Stop-WfpStage "The no-exemption run did not verify that the host relay listener remained available after the blocked probes. $noExemptionReport" }
+          if (!$loopbackUnchanged) { Stop-WfpStage "The no-exemption run did not confirm the original exemption list remained unchanged. $noExemptionReport" }
+          if ($relayBlocked -and $guardPassed -and $cleanupPassed) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'The AppContainer reached its exact in-container adapter port while a second port under the same AppContainer SID and the host relay remained blocked. Direct egress guard, DNS ETW, exemption-list integrity, and cleanup checks passed.'
+            Write-WfpStage 'The in-container adapter path works in this no-exemption WFP run.'
+          } else {
+            Stop-WfpStage "The no-exemption result was incomplete or ambiguous. $noExemptionReport"
+          }
+          exit 0

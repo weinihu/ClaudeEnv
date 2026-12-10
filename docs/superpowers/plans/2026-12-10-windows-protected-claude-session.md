@@ -4,9 +4,11 @@
 
 **Goal:** Integrate the accepted no-capability AppContainer and WFP boundary into the Windows Claude Code launch button, with one-click install, trip, stop, and restore.
 
-**Architecture:** Keep the WinForms client at standard privilege and move privileged WFP/AppContainer operations to a per-user elevated Windows service. The service authenticates a named-pipe caller, obtains that interactive user's token, creates a no-capability AppContainer, installs an exact loopback relay permit and direct-egress blocks in a dynamic WFP session, launches Claude in a kill-on-close Job Object, and removes only its own state after process exit, client disconnect, or service stop.
+**Status:** The broker plan is provisional until hosted no-exemption WFP proves cross-process adapter loopback. Do not add or remove machine-wide AppContainer loopback exemptions.
 
-**Tech Stack:** C# targeting the repository's .NET Framework 4.8 Windows client and Windows service, `ServiceBase`, `WTSQueryUserToken`, `CreateProcessAsUser`, AppContainer `SECURITY_CAPABILITIES`, Windows Filtering Platform APIs, authenticated named pipes, existing `SalesTests.exe` acceptance harness, GitHub Actions hosted Windows runner.
+**Architecture:** Keep the WinForms client at standard privilege. A LocalSystem service authenticates the caller, creates the user's AppContainer profile, owns persistent WFP deny filters and the dynamic exact-adapter-port permit, and starts a signed broker in the caller's interactive session. The broker launches a signed HTTP CONNECT adapter and Claude in one no-capability AppContainer and kill-on-close Job Object. Only the adapter receives two anonymous pipe handles through an explicit handle list. It multiplexes tunnel data to the broker, which forwards streams through the client-owned local relay. The service removes only its own state after broker-confirmed process exit or recovery verification.
+
+**Tech Stack:** C# targeting the repository's .NET Framework 4.8 Windows client, Windows service, and interactive-session broker, `ServiceBase`, `WTSQueryUserToken`, `CreateProcessAsUser`, AppContainer `SECURITY_CAPABILITIES`, Windows Filtering Platform APIs, authenticated named pipes, inherited anonymous pipes, existing `SalesTests.exe` acceptance harness, GitHub Actions hosted Windows runner.
 
 **Spec:** `docs/superpowers/specs/2026-12-10-windows-protected-claude-session-design.md`
 
@@ -14,10 +16,12 @@
 
 - Protect Claude Code only in this phase. Do not change unrelated process proxy, DNS, firewall, or network settings.
 - Create the AppContainer with zero network capabilities.
-- Allow protected AppContainer TCP only to `127.0.0.1:<active relay port>`. Block other IPv4/IPv6 TCP and UDP flows.
-- Keep proxy credentials in the client runtime. The helper receives only the local relay port and Claude paths.
-- Add and remove only the AppContainer SID owned by this run from the loopback exemption list.
-- Kill the AppContainer process tree before closing its dynamic WFP session on stop or disconnect.
+- Allow protected AppContainer TCP only to `127.0.0.1:<exact in-container adapter port>`. Block other IPv4/IPv6 TCP and UDP flows.
+- Keep proxy credentials in the client runtime. The adapter receives only bounded stream frames, and the broker receives the local relay port and validated Claude paths.
+- Leave the global AppContainer loopback exemption list untouched.
+- Create adapter and Claude processes only from a broker in the same interactive session. The LocalSystem service passes no inheritable handles across sessions.
+- Pass anonymous pipe handles only to the adapter through the broker's explicit handle list. Claude inherits no pipe handles. Keep the broker control pipe separate from adapter data frames.
+- Assign adapter and Claude to the same kill-on-close Job Object before either resumes. Kill and wait for the full job before closing its dynamic WFP session on stop or disconnect.
 - Validate executable, project, and Claude config paths before adding ACL entries. Remove only this product's ACL entries during restore.
 - Refuse Protected status unless route health and host state are both verified.
 - Build and test with the existing pinned .NET Framework compiler and GitHub Windows runner.
@@ -63,30 +67,30 @@ Expected: both pass, including existing health-trip, process-tree shutdown, and 
 
 Review the diff for unbounded allocation, malformed length handling, credentials in errors, and behavior changes to `ManagedProcessJob`. Fix findings before Task 2.
 
-### Task 2: Windows AppContainer WFP session owner
+### Task 2: Windows AppContainer WFP policy owner
 
 **Files:**
-- Create: `work/sales/WindowsAppContainerSession.cs`
-- Create: `work/sales/WindowsAppContainerSessionTests.cs`
+- Create: `work/sales/WindowsWfpPolicySession.cs`
+- Create: `work/sales/WindowsWfpPolicySessionTests.cs`
 - Modify: `work/sales/build.ps1`
 - Modify: `work/sales/SalesTests.cs`
 
 **Interfaces:**
-- `WindowsAppContainerSession.Start(string executable, string arguments, string workingDirectory, string claudeConfigDirectory, int relayPort, Action<Action> authorizeResume)` returns a session after creating a suspended process, profile, WFP filters, loopback exemption, and scoped ACL entries.
-- The session exposes `int ProcessId`, `bool HasExited`, `int ExitCode`, and `void Dispose()` through `IClaudeProcessLease`.
-- `Dispose` terminates and waits for the Job Object, closes the dynamic WFP session, restores only its loopback SID and ACL entries, deletes the profile, and removes recovery state in that order.
+- `WindowsWfpPolicySession.Start(string appContainerSid, int adapterPort)` installs persistent package deny filters and a dynamic exact-loopback-port permit for an already created AppContainer profile.
+- The policy session exposes its provider, sublayer, filter, run, AppContainer SID, and adapter-port identifiers for the service recovery journal.
+- Cleanup closes the broker Job Object first, closes the dynamic permit second, then removes only this run's persistent filters, ACL entries, profile, and recovery state.
 
-- [ ] **Step 1: Extract WFP/AppContainer interop into the client source**
+- [ ] **Step 1: Extract policy interop into the service source**
 
-Move the minimal native structures and methods from `work/windows-isolation/AppContainerProof.cs` into `WindowsAppContainerSession`. The profile must pass `IntPtr.Zero` and `0` capabilities. The filter plan must have one exact loopback TCP permit and hard package blocks for IPv4 and IPv6 TCP/UDP. Reuse the existing session IDs, run ID, loopback SID, and relay port validation from the proof harness.
+Move the minimal native structures and methods from `work/windows-isolation/AppContainerProof.cs` into `WindowsWfpPolicySession`. Create the AppContainer profile with zero network capabilities. The filter plan must have one exact loopback TCP permit and hard package blocks for IPv4 and IPv6 TCP/UDP. Reuse the existing session IDs, run ID, loopback SID, and relay port validation from the proof harness.
 
 - [ ] **Step 2: Add hosted WFP session fixtures**
 
-Add `--windows-appcontainer-session` to `SalesTests`. Use a local relay listener and a byte-identical copy of the native Claude CLI. Assert that the AppContainer reaches only the exact relay port, cannot reach a second loopback TCP listener, loopback UDP, direct IPv4/IPv6 TCP, or direct UDP DNS, and retains its AppContainer SID in a child process. Keep the unrelated host loopback and direct IPv4 probes available before and after.
+Extend the hosted `AppContainerProof` fixture. Use an in-container adapter server under the same AppContainer SID and a byte-identical copy of the native Claude CLI. Assert the AppContainer reaches only the exact adapter port without changing the global loopback exemption list, cannot reach the host relay, a second loopback TCP listener, loopback UDP, direct IPv4/IPv6 TCP, or direct UDP DNS, and retains its AppContainer SID in every Job Object child. Keep unrelated host loopback and direct IPv4 probes available before and after.
 
 - [ ] **Step 3: Verify exception and abrupt-exit cleanup**
 
-Inject failure after loopback exemption and WFP filters are active and verify profile, filters, ACL entries, exemption, Job Object processes, and recovery directory return to their baseline. Then terminate a proof owner process after activation and run the one-click recovery command.
+Inject failure after persistent WFP denies and the exact adapter-port permit are active and verify profile, filters, ACL entries, Job Object processes, and recovery directory return to their baseline. Assert the machine-wide loopback exemption list remains unchanged. Then terminate a proof owner process after activation and run the one-click recovery command.
 
 - [ ] **Step 4: Run the hosted WFP fixture**
 
@@ -96,12 +100,14 @@ Run the existing `windows-source.yml` elevated WFP step with the new client clas
 
 Review native struct layouts, persistent state ownership, cleanup order, process lifetime, profile ACLs, and no-capability DNS behavior. Do not proceed until the hosted proof passes.
 
-### Task 3: Elevated Protection Host and restricted named pipe
+### Task 3: Elevated Protection Service and interactive-session broker
 
 **Files:**
 - Create: `work/sales/ProtectionService.cs`
 - Create: `work/sales/ProtectionPipeServer.cs`
 - Create: `work/sales/ProtectionHostClient.cs`
+- Create: `work/sales/ProtectionBroker.cs`
+- Create: `work/sales/ProtectionBrokerClient.cs`
 - Modify: `work/sales/SalesWindow.cs`
 - Modify: `work/sales/build.ps1`
 - Modify: `work/sales/admin-worker.mjs`
@@ -109,19 +115,21 @@ Review native struct layouts, persistent state ownership, cleanup order, process
 - Modify: `work/sales/SalesTests.cs`
 
 **Interfaces:**
-- `ProtectionService : ServiceBase` runs as LocalSystem, recovers stale ClaudeEnv session records during `OnStart`, accepts authenticated named-pipe clients, and stops active AppContainer jobs before closing WFP sessions during `OnStop`.
-- `ProtectionPipeServer` accepts only one current-user pipe client per run, obtains the client process ID with `GetNamedPipeClientProcessId`, verifies its session using `ProcessIdToSessionId`, duplicates the caller's primary token with `WTSQueryUserToken`, and passes the verified user token to the AppContainer launch helper.
+- `ProtectionService : ServiceBase` runs as LocalSystem, recovers stale ClaudeEnv session records during `OnStart`, accepts authenticated UI and broker control pipes, and coordinates WFP policy and broker lifetime.
+- `ProtectionPipeServer` accepts only one current-user UI client per run, obtains the client process ID with `GetNamedPipeClientProcessId`, verifies its session using `ProcessIdToSessionId`, and obtains the caller's primary token with `WTSQueryUserToken`.
+- `ProtectionBroker` runs under that verified interactive-session token. It creates the AppContainer adapter and Claude processes in the same session, passes only two anonymous pipe handles to the adapter through `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and owns the shared kill-on-close Job Object. Claude inherits no pipe handles. A service control-pipe disconnect closes the Job Object.
 - `ProtectionHostClient.InstallOrRepair()` and `Remove()` send narrow `install-protection-service` and `remove-protection-service` actions to the elevated AdminRuntime worker. The worker installs the signed service under `%ProgramFiles%\ClaudeEnv` and registers its LocalSystem service entry. It never accepts caller-selected service names or paths.
-- `ProtectionHostClient.Start(string executable, string workingDirectory, string claudeConfigDirectory, int relayPort, Action<Action> authorizeResume)` connects to the existing service over a random pipe, sends a run token and validated launch paths, waits for `Prepared`, invokes `authorizeResume`, sends `Resume`, and returns an `IClaudeProcessLease` that sends `Stop` and closes the pipe on `Dispose`.
-- The service creates the AppContainer profile and user-owned ACL entries while impersonating the verified pipe caller. It uses the corresponding WTS primary token with `CreateProcessAsUser` and the AppContainer `SECURITY_CAPABILITIES` attribute list.
+- `ProtectionHostClient.Start(string executable, string workingDirectory, string claudeConfigDirectory, int relayPort, Action<Action> authorizeResume)` connects to the service over a random pipe, sends a run token and validated launch paths, waits for `Prepared`, invokes `authorizeResume`, sends `Resume`, and returns an `IClaudeProcessLease` that sends `Stop` and closes the pipe on `Dispose`.
+- The service creates the AppContainer profile and user-owned ACL entries while impersonating the verified UI caller. It uses the corresponding WTS primary token with `CreateProcessAsUser` only to launch the broker, with handle inheritance disabled across sessions.
+- The broker control pipe is limited to the service and verified caller logon SID, and the service matches its kernel-reported peer PID to the retained broker process handle. The adapter and broker exchange bounded multiplexed data frames over inherited anonymous pipes. The adapter is the only inherited-pipe recipient.
 
 - [ ] **Step 1: Test named-pipe identity and token validation**
 
-Add fixture modes for same-user acceptance, wrong-user rejection, wrong-session rejection, invalid run token rejection, a second client rejection, malformed message rejection, and client disconnect. Verify disconnect disposes the AppContainer Job Object before WFP and exemption state.
+Add fixture modes for same-user acceptance, wrong-user rejection, wrong-session rejection, invalid run token rejection, a second client rejection, malformed message rejection, and client disconnect. Verify broker disconnect closes the AppContainer Job Object before the service removes WFP state. Verify service disconnect makes the broker close the Job Object. Match the broker pipe peer PID to the retained process handle and verify its logon SID and session.
 
 - [ ] **Step 2: Implement host command dispatch and pipe ACL**
 
-Use a named pipe ACL that allows LocalSystem and the verified interactive user, with a cryptographically random name and 256-bit run token. Host commands are limited to `Start`, `Resume`, `Heartbeat`, and `Stop`. Reject fields not in each command schema. Do not write pipe payloads, environment settings, executable command lines, tokens, or SOCKS5 credentials to logs.
+Use separate cryptographically random named pipes for UI-to-service and broker-to-service connections. Their ACLs allow LocalSystem and the verified caller logon SID. Bind each pipe to a 256-bit per-run token. Host commands are limited to `Start`, `Prepared`, `Resume`, `Running`, `Heartbeat`, and `Stop`. Reject fields not in each command schema. Do not write pipe payloads, environment settings, executable command lines, tokens, or SOCKS5 credentials to logs. The service checks the broker pipe's kernel-reported PID against its retained process handle and expected session token.
 
 - [ ] **Step 3: Test authenticated service installation and restore**
 
@@ -129,7 +137,7 @@ Extend `AdminTests` with fixture actions for `install-protection-service` and `r
 
 - [ ] **Step 4: Install the one-time Windows service**
 
-Use the signed service binary under `%ProgramFiles%\ClaudeEnv`, exact service name `ClaudeEnvProtection`, LocalSystem logon, and automatic start. The elevated AdminRuntime worker creates this service only when the package manifest's fixed path and embedded SHA-256 match. Restore stops only this service, removes its service registration, deletes its install directory, and removes product-owned profiles, WFP state, loopback entries, ACL entries, and recovery records.
+Use the signed service binary under `%ProgramFiles%\ClaudeEnv`, exact service name `ClaudeEnvProtection`, LocalSystem logon, and automatic start. The elevated AdminRuntime worker creates this service only when the package manifest's fixed path and embedded SHA-256 match. Restore stops only this service, removes its service registration, deletes its install directory, and removes product-owned profiles, WFP state, ACL entries, and recovery records. Restore leaves the machine-wide loopback exemption list unchanged.
 
 - [ ] **Step 5: Test startup, health resume, and disconnect**
 
@@ -139,7 +147,41 @@ Verify the process remains suspended until the local relay and health lease pass
 
 Review UAC handling, LocalSystem service rights, named-pipe ACLs, caller token and session comparison, WTS token lifetime, service binary ACLs, message framing, and fail-closed disconnect behavior before wiring the main button.
 
-### Task 4: Wire Claude Code UI to the protected host
+### Task 4: Implement the in-container HTTP CONNECT adapter
+
+**Files:**
+- Create: `work/sales/ProtectedHttpConnectAdapter.cs`
+- Create: `work/sales/AdapterTunnelProtocol.cs`
+- Create: `work/sales/AdapterTunnelProtocolTests.cs`
+- Modify: `work/sales/build.ps1`
+- Modify: `work/sales/SalesTests.cs`
+
+**Interfaces:**
+- `ProtectedHttpConnectAdapter.Run(int listenPort, Stream brokerInput, Stream brokerOutput, CancellationToken stop)` binds only `127.0.0.1`, accepts HTTP CONNECT, and assigns one unique stream ID per client connection.
+- `AdapterTunnelProtocol` encodes bounded `Open`, `Opened`, `Data`, `Close`, and `Error` frames with a 32-bit frame length, 64-bit stream ID, per-stream byte ceiling, and aggregate byte ceiling.
+- `ProtectionBroker` opens one local relay connection per adapter stream, sends an HTTP CONNECT to the configured Mihomo loopback proxy, and multiplexes tunnel bytes to the adapter.
+
+- [ ] **Step 1: Add protocol framing and concurrency tests**
+
+Test malformed and oversized frames, duplicate stream IDs, unknown IDs, concurrent stream isolation, half-close, upstream refusal, stalled reads, and cancellation. Verify control cancellation closes all streams without waiting for a blocked data read.
+
+- [ ] **Step 2: Implement the loopback-only CONNECT listener**
+
+Bind exclusively to `127.0.0.1` on the service-authorized port. Reject non-CONNECT methods, malformed authorities, unsupported ports, duplicate requests, and excess headers. Do not resolve destination hostnames in the adapter. Never expose the adapter listener outside loopback.
+
+- [ ] **Step 3: Implement broker-to-relay stream forwarding**
+
+For each `Open`, connect only to the client-supplied local relay port recorded by the service. Send CONNECT with the requested authority, validate a successful 2xx response, and forward opaque bytes through the bounded frame protocol. On lease expiry, control-pipe EOF, service stop, or either stream failure, close active local-relay sockets and adapter streams immediately.
+
+- [ ] **Step 4: Test real Claude HTTPS and fail-closed behavior on the hosted runner**
+
+Launch the installed byte-identical Claude CLI inside the AppContainer with both proxy variables set to the adapter. Complete a Claude HTTPS request through the SOCKS5-backed local relay. Then inject an unavailable route, upstream disconnect, stalled tunnel, adapter hard kill, broker hard kill, and service hard kill. Require the full Job Object and relay tunnels to stop within the fixture deadline, with direct egress still blocked.
+
+- [ ] **Step 5: Review the task**
+
+Review HTTP parsing, CONNECT authority handling, frame bounds, concurrency, secret handling, DNS behavior, and cancellation ordering before wiring the UI.
+
+### Task 6: Wire Claude Code UI to the protected host
 
 **Files:**
 - Modify: `work/sales/SalesWindow.cs`
@@ -169,7 +211,7 @@ Run `.\work\sales\Test-WindowsSource.ps1`, then the hosted no-capability WFP acc
 
 Review UI state transitions, secret handling, stop and restore behavior, and whether every error path leaves the user-visible state unprotected.
 
-### Task 5: Record Windows customer gaps and release blockers
+### Task 7: Record Windows customer gaps and release blockers
 
 **Files:**
 - Modify: `docs/superpowers/plans/2026-12-09-customer-deployment-completion.md`

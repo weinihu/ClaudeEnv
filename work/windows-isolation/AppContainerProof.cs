@@ -2,18 +2,24 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 internal static class AppContainerProof
 {
     private const int ProcThreadAttributeSecurityCapabilities = 0x00020009;
+    private const int ProcThreadAttributeHandleList = 0x00020002;
+    private const int ErrorInsufficientBuffer = 122;
+    private const uint HandleFlagInherit = 0x00000001;
     private const uint ExtendedStartupInfoPresent = 0x00080000;
     private const uint CreateUnicodeEnvironment = 0x00000400;
     private const uint CreateSuspended = 0x00000004;
@@ -51,8 +57,7 @@ internal static class AppContainerProof
 
             if (args.Length > 0 && args[0] == "--child")
             {
-                WriteIdentityReport(args[1], "child");
-                return 0;
+                return RunChild(args);
             }
 
             return RunHost(args);
@@ -68,13 +73,15 @@ internal static class AppContainerProof
     {
         if (args.Length < 2 || args[0] != "--run")
         {
-            Console.WriteLine("Usage: AppContainerProof.exe --self-test | --recover <state-file> | --run <project-root> [claude.exe] [--wfp] [--inject-failure-after-policy|--simulate-interruption-after-policy]");
+            Console.WriteLine("Usage: AppContainerProof.exe --self-test | --recover <state-file> | --run <project-root> [claude.exe] [--wfp] [--wfp-no-loopback-exemption] [--cross-process-loopback] [--inject-failure-after-policy|--simulate-interruption-after-policy]");
             return 2;
         }
 
         var customerProject = Path.GetFullPath(args[1]);
         string claudeSource = null;
         var wfpEnabled = false;
+        var skipLoopbackExemption = false;
+        var crossProcessLoopback = false;
         var injectFailureAfterPolicy = false;
         var simulateInterruptionAfterPolicy = false;
         for (var i = 2; i < args.Length; i++)
@@ -82,6 +89,15 @@ internal static class AppContainerProof
             if (args[i] == "--wfp")
             {
                 wfpEnabled = true;
+            }
+            else if (args[i] == "--wfp-no-loopback-exemption")
+            {
+                wfpEnabled = true;
+                skipLoopbackExemption = true;
+            }
+            else if (args[i] == "--cross-process-loopback")
+            {
+                crossProcessLoopback = true;
             }
             else if (args[i] == "--inject-failure-after-policy")
             {
@@ -106,6 +122,8 @@ internal static class AppContainerProof
         }
         if ((injectFailureAfterPolicy || simulateInterruptionAfterPolicy) && !wfpEnabled)
             throw new ArgumentException("The cleanup failure injections require --wfp.");
+        if (crossProcessLoopback && wfpEnabled && !skipLoopbackExemption)
+            throw new ArgumentException("The cross-process adapter probe with WFP requires --wfp-no-loopback-exemption.");
         if (wfpEnabled)
         {
             EnsureHostedWindowsRunner();
@@ -125,6 +143,9 @@ internal static class AppContainerProof
         var recoveryDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ClaudeEnv-Wfp-Proof");
         var recoveryFile = Path.Combine(recoveryDirectory, profileName + ".txt");
         WfpSession wfpSession = null;
+        AnonymousPipeServerStream pipeToContainer = null;
+        AnonymousPipeServerStream pipeFromContainer = null;
+        Task pipeBridgeExchange = null;
         Mutex loopbackConfigMutex = null;
         var ownsLoopbackConfigMutex = false;
         List<LoopbackEntry> priorLoopback = null;
@@ -147,8 +168,11 @@ internal static class AppContainerProof
             }
             CreateAppContainerProfile(profileName, out appContainerSid);
             if (wfpEnabled) Console.WriteLine("WFP AppContainer privateNetworkClientServer capability=absent.");
-            if (wfpEnabled) WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback, GetSidString(appContainerSid));
+            if (wfpEnabled && !skipLoopbackExemption)
+                WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback, GetSidString(appContainerSid));
             GrantTestFolderAccess(testRoot, appContainerSid);
+            pipeToContainer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+            pipeFromContainer = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
             File.Copy(Assembly.GetExecutingAssembly().Location, executablePath, true);
             Directory.CreateDirectory(projectRoot);
             File.WriteAllText(Path.Combine(projectRoot, ".gitignore"), "proof\n", Encoding.UTF8);
@@ -161,6 +185,24 @@ internal static class AppContainerProof
 
             tcpListener.Start();
             var tcpPort = ((IPEndPoint)tcpListener.LocalEndpoint).Port;
+            var adapterFixture = skipLoopbackExemption || crossProcessLoopback;
+            var testUnpermittedAdapterPort = wfpEnabled && skipLoopbackExemption;
+            var adapterPort = 0;
+            var unpermittedAdapterPort = 0;
+            if (adapterFixture)
+            {
+                var adapterPortReservation = new TcpListener(IPAddress.Loopback, 0);
+                adapterPortReservation.Start();
+                adapterPort = ((IPEndPoint)adapterPortReservation.LocalEndpoint).Port;
+                adapterPortReservation.Stop();
+                if (testUnpermittedAdapterPort)
+                {
+                    var unpermittedPortReservation = new TcpListener(IPAddress.Loopback, 0);
+                    unpermittedPortReservation.Start();
+                    unpermittedAdapterPort = ((IPEndPoint)unpermittedPortReservation.LocalEndpoint).Port;
+                    unpermittedPortReservation.Stop();
+                }
+            }
             deniedTcpListener.Start();
             var deniedTcpPort = ((IPEndPoint)deniedTcpListener.LocalEndpoint).Port;
             if (TryTcpConnect("127.0.0.1", deniedTcpPort) != "connected")
@@ -176,10 +218,15 @@ internal static class AppContainerProof
             {
                 Console.WriteLine("Interrupted-run recovery: " +
                     Quote(Path.GetFullPath(Assembly.GetExecutingAssembly().Location)) + " --recover " + Quote(recoveryFile));
-                AddLoopbackExemption(appContainerSid);
-                AssertLoopbackExemptionPresent(GetSidString(appContainerSid));
+                if (!skipLoopbackExemption)
+                {
+                    AddLoopbackExemption(appContainerSid);
+                    AssertLoopbackExemptionPresent(GetSidString(appContainerSid));
+                }
+                else Console.WriteLine("Temporary AppContainer loopback exemption=not installed (experimental proof mode).");
                 wfpSession = WfpSession.Open();
-                ApplyPolicy(wfpSession.Handle, Guid.NewGuid(), appContainerSid, tcpPort);
+                ApplyPolicy(wfpSession.Handle, Guid.NewGuid(), appContainerSid,
+                    skipLoopbackExemption ? adapterPort : tcpPort);
                 if (injectFailureAfterPolicy)
                     throw new InvalidOperationException("Injected cleanup failure after dynamic filters and exemption were installed.");
                 if (simulateInterruptionAfterPolicy)
@@ -188,20 +235,48 @@ internal static class AppContainerProof
             Console.WriteLine("Starting restricted process...");
 
             var arguments = "--inside " + Quote(testRoot) + " " + Quote(customerProject) + " " +
-                Quote(projectRoot) + " " + Quote(claudePath) + " " + tcpPort + " " + deniedTcpPort + " " + udpPort;
-            var exitCode = StartInAppContainer(executablePath, arguments, testRoot, appContainerSid, 30000);
+                Quote(projectRoot) + " " + Quote(claudePath) + " " + tcpPort + " " + deniedTcpPort + " " + udpPort + " " +
+                Quote(pipeToContainer.GetClientHandleAsString()) + " " + Quote(pipeFromContainer.GetClientHandleAsString()) + " " +
+                (skipLoopbackExemption || testUnpermittedAdapterPort ? "1" : "0") + " " + (adapterFixture ? "1" : "0") + " " + adapterPort + " " +
+                (testUnpermittedAdapterPort ? unpermittedAdapterPort : 0);
+            var inheritedPipeHandles = new[] {
+                pipeToContainer.ClientSafePipeHandle.DangerousGetHandle(),
+                pipeFromContainer.ClientSafePipeHandle.DangerousGetHandle()
+            };
+            pipeBridgeExchange = Task.Run(() => ExchangeProofPipeBytes(pipeFromContainer, pipeToContainer));
+            var exitCode = StartInAppContainer(executablePath, arguments, testRoot, appContainerSid,
+                inheritedPipeHandles, () =>
+                {
+                    pipeToContainer.DisposeLocalCopyOfClientHandle();
+                    pipeFromContainer.DisposeLocalCopyOfClientHandle();
+                }, 30000);
             if (exitCode != 0)
                 throw new InvalidOperationException("Restricted AppContainer process exited with code " + exitCode + ".");
+            if (!pipeBridgeExchange.Wait(5000))
+            {
+                PrintReport(Path.Combine(testRoot, "parent.txt"));
+                throw new TimeoutException("The AppContainer named-pipe round trip timed out.");
+            }
+            pipeBridgeExchange.GetAwaiter().GetResult();
 
             PrintReport(Path.Combine(testRoot, "parent.txt"));
             PrintReport(Path.Combine(testRoot, "child.txt"));
             var proofFailures = new List<string>();
+            if (crossProcessLoopback) PrintReport(Path.Combine(testRoot, "adapter-child.txt"));
             if (FindReport(File.ReadAllLines(Path.Combine(testRoot, "parent.txt")), "AppContainer SID=") != sidText ||
                 FindReport(File.ReadAllLines(Path.Combine(testRoot, "child.txt")), "AppContainer SID=") != sidText)
                 proofFailures.Add("Child process did not retain the temporary AppContainer SID.");
+            var parentReport = File.ReadAllLines(Path.Combine(testRoot, "parent.txt"));
+            if (crossProcessLoopback && FindReport(parentReport, "Cross-process AppContainer loopback adapter=") != "connected")
+                proofFailures.Add("The requested cross-process AppContainer adapter loopback proof failed.");
+            if (skipLoopbackExemption &&
+                FindReport(parentReport, "Unpermitted same-AppContainer loopback port=") != "timeout" &&
+                FindReport(parentReport, "Unpermitted same-AppContainer loopback port=") != "SocketException-AccessDenied")
+                proofFailures.Add("The requested second same-AppContainer-port denial proof did not pass.");
             if (wfpEnabled)
             {
-                proofFailures.AddRange(AssertProofOutcomes(Path.Combine(testRoot, "parent.txt"), tcpListener, udpListener));
+                proofFailures.AddRange(AssertProofOutcomes(Path.Combine(testRoot, "parent.txt"), tcpListener, udpListener,
+                    requireRelayConnection: !skipLoopbackExemption, requireUnpermittedAdapterBlock: skipLoopbackExemption));
                 if (TryTcpConnect("127.0.0.1", deniedTcpPort) != "connected")
                     proofFailures.Add("WFP proof changed unrelated host loopback access.");
                 else Console.WriteLine("Unrelated host direct loopback TCP before and after policy=connected (pass).");
@@ -211,7 +286,8 @@ internal static class AppContainerProof
             }
             Console.WriteLine("Restricted process exit code: " + exitCode);
             if (proofFailures.Count > 0)
-                throw new InvalidOperationException("WFP proof failed: " + String.Join("; ", proofFailures.ToArray()));
+                throw new InvalidOperationException("AppContainer proof failed: " + String.Join("; ", proofFailures.ToArray()));
+            if (skipLoopbackExemption) Console.WriteLine("Experimental no-exemption WFP guard checks=passed.");
             return 0;
         }
         finally
@@ -223,15 +299,38 @@ internal static class AppContainerProof
             if (wfpEnabled)
             {
                 try { if (wfpSession != null) wfpSession.Dispose(); }
-                catch (Exception exception) { cleanupError = exception; }
+                catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
                 try
                 {
-                    if (appContainerSid != IntPtr.Zero)
+                    if (skipLoopbackExemption)
+                    {
+                        if (priorLoopback == null) throw new InvalidOperationException("The no-exemption experiment did not capture the original loopback exemption list.");
+                        AssertExemptionListUnchanged(priorLoopback);
+                        Console.WriteLine("Experimental loopback exemption list=unchanged.");
+                    }
+                }
+                catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
+                try
+                {
+                    if (appContainerSid != IntPtr.Zero && !skipLoopbackExemption)
                     {
                         var temporarySid = GetSidString(appContainerSid);
                         RemoveLoopbackExemption(temporarySid);
                         AssertExemptionCleanup(priorLoopback, temporarySid);
                     }
+                }
+                catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
+            }
+            try { if (pipeToContainer != null) pipeToContainer.Dispose(); }
+            catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
+            try { if (pipeFromContainer != null) pipeFromContainer.Dispose(); }
+            catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
+            if (pipeBridgeExchange != null)
+            {
+                try
+                {
+                    if (pipeBridgeExchange.Wait(5000)) pipeBridgeExchange.GetAwaiter().GetResult();
+                    else if (cleanupError == null) cleanupError = new TimeoutException("The inherited pipe bridge did not stop during cleanup.");
                 }
                 catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
             }
@@ -266,6 +365,8 @@ internal static class AppContainerProof
                 ownsLoopbackConfigMutex = false;
             }
             if (loopbackConfigMutex != null) loopbackConfigMutex.Dispose();
+            if (wfpEnabled && skipLoopbackExemption && cleanupError == null)
+                Console.WriteLine("Experimental no-exemption cleanup=passed.");
             if (cleanupError != null) throw cleanupError;
         }
     }
@@ -297,6 +398,15 @@ internal static class AppContainerProof
             !IsBlockedProbeResult("Direct IPv4 TCP=", "SocketException") ||
             IsBlockedProbeResult("Direct IPv4 TCP=", "connected"))
             throw new InvalidOperationException("The WFP probe result classifier does not require explicit direct-network denial.");
+        if (!IsRelayUnavailableResult("SocketException-AccessDenied") ||
+            !IsRelayUnavailableResult("SocketException-ConnectionRefused") ||
+            !IsRelayUnavailableResult("SocketException-TimedOut") ||
+            !IsRelayUnavailableResult("timeout") ||
+            IsRelayUnavailableResult("SocketException-NetworkUnreachable") ||
+            IsRelayUnavailableResult("SocketException-OperationAborted") ||
+            IsRelayUnavailableResult("SocketException-NotARealSocketError") ||
+            IsRelayUnavailableResult("SocketException-99999"))
+            throw new InvalidOperationException("The experimental relay result classifier accepts an unsupported socket result.");
         var loopbackCondition = V4AddressCondition(RemoteAddressCondition, RelayLoopbackAddressHostOrder, UInt32.MaxValue);
         try
         {
@@ -513,6 +623,17 @@ internal static class AppContainerProof
                 throw new InvalidOperationException("A pre-existing loopback exemption changed during the proof: " + oldEntry.Sid);
     }
 
+    private static void AssertExemptionListUnchanged(List<LoopbackEntry> prior)
+    {
+        var current = GetLoopbackExemptions();
+        if (current.Count != prior.Count)
+            throw new InvalidOperationException("The experimental no-exemption proof changed the machine loopback exemption list count.");
+        foreach (var oldEntry in prior)
+            if (!current.Exists(entry => String.Equals(entry.Sid, oldEntry.Sid, StringComparison.OrdinalIgnoreCase) &&
+                entry.Attributes == oldEntry.Attributes))
+                throw new InvalidOperationException("The experimental no-exemption proof observed a changed loopback exemption entry: " + oldEntry.Sid);
+    }
+
     private static void AssertLoopbackExemptionPresent(string temporarySid)
     {
         var current = GetLoopbackExemptions();
@@ -522,18 +643,43 @@ internal static class AppContainerProof
         Console.WriteLine("Temporary loopback exemption is present with SID attributes " + entry.Attributes + ".");
     }
 
-    private static List<string> AssertProofOutcomes(string reportPath, TcpListener relayListener, Socket udpListener)
+    private static List<string> AssertProofOutcomes(string reportPath, TcpListener relayListener, Socket udpListener,
+        bool requireRelayConnection = true, bool requireUnpermittedAdapterBlock = false)
     {
         var failures = new List<string>();
         var report = File.ReadAllLines(reportPath);
         var relay = FindReport(report, "Loopback TCP relay=");
+        var relayRetry = FindReport(report, "Loopback TCP relay retry=");
+        var localAdapter = FindReport(report, "Cross-process AppContainer loopback adapter=");
+        var unpermittedAdapter = FindReport(report, "Unpermitted same-AppContainer loopback port=");
+        var inheritedPipe = FindReport(report, "AppContainer inherited-pipe bridge=");
         var otherTcp = FindReport(report, "Other loopback TCP=");
-        if (relay != "connected") failures.Add("Exact relay TCP permit was not observed (" + relay + ").");
-        else Console.WriteLine("Exact relay TCP=pass.");
-        if (otherTcp != "SocketException" && otherTcp != "timeout")
+        if (inheritedPipe != "connected") failures.Add("The AppContainer did not complete the inherited-pipe request and response round trip (" + inheritedPipe + ").");
+        else Console.WriteLine("AppContainer inherited-pipe round trip=passed.");
+        if ((!requireRelayConnection || requireUnpermittedAdapterBlock) && localAdapter != "connected")
+            failures.Add("The AppContainer could not reach its in-container adapter over cross-process loopback (" + localAdapter + ").");
+        else if (!requireRelayConnection || requireUnpermittedAdapterBlock) Console.WriteLine("Experimental in-container adapter loopback TCP=connected.");
+        if (requireUnpermittedAdapterBlock && unpermittedAdapter != "SocketException-AccessDenied" && unpermittedAdapter != "timeout")
+            failures.Add("The AppContainer reached an unpermitted port on another process with the same AppContainer SID (" + unpermittedAdapter + ").");
+        else if (requireUnpermittedAdapterBlock)
+            Console.WriteLine("Unpermitted same-AppContainer loopback port=blocked (" + unpermittedAdapter + ").");
+        if (relay == "connected" || (!requireRelayConnection && relayRetry == "connected"))
+        {
+            if (!requireRelayConnection) failures.Add("The in-container process unexpectedly reached the host relay while only the adapter port was permitted.");
+            else if (!relayListener.Pending()) failures.Add("The relay listener did not observe the allowed connection.");
+            else Console.WriteLine("Exact relay TCP=connected and observed by the listener.");
+        }
+        else if (requireRelayConnection) failures.Add("Exact relay TCP permit was not observed (" + relay + ").");
+        else if (!requireRelayConnection && IsRelayUnavailableResult(relay) && IsRelayUnavailableResult(relayRetry))
+        {
+            if (relayListener.Pending()) failures.Add("The AppContainer host-relay denial timed out while a connection was pending at the host listener.");
+            else if (!VerifyHostListenerHealthy(relayListener)) failures.Add("The host relay listener did not pass its same-host health control.");
+            else Console.WriteLine("Experimental exact relay TCP without a loopback exemption=unavailable-on-both-attempts.");
+        }
+        else if (!requireRelayConnection) failures.Add("The host relay did not produce two recognized unavailable observations (" + relay + ", " + relayRetry + ").");
+        if (otherTcp != "SocketException" && !otherTcp.StartsWith("SocketException-", StringComparison.Ordinal) && otherTcp != "timeout")
             failures.Add("Second loopback TCP result was not a blocked connection (" + otherTcp + ").");
         else Console.WriteLine("Second loopback TCP=blocked (" + otherTcp + ").");
-        if (!relayListener.Pending()) failures.Add("Relay listener did not observe the allowed connection.");
         foreach (var key in new[] { "Direct IPv4 TCP=", "Direct IPv6 TCP=", "Direct UDP DNS=" })
         {
             var value = FindReport(report, key);
@@ -554,7 +700,7 @@ internal static class AppContainerProof
             Console.WriteLine("Loopback UDP listener received no datagram (pass).");
         }
         if (failures.Count == 0)
-            Console.WriteLine("WFP observations: exact relay TCP, direct egress blocking, and loopback isolation passed.");
+            Console.WriteLine("WFP observations: direct egress blocking and loopback isolation passed.");
         return failures;
     }
 
@@ -562,10 +708,18 @@ internal static class AppContainerProof
     {
         if (String.IsNullOrEmpty(value) || value == "missing") return false;
 
-        return value == "SocketException" || value == "timeout" ||
+        return value == "SocketException" || value.StartsWith("SocketException-", StringComparison.Ordinal) || value == "timeout" ||
             value == "socket-TimedOut" || value == "socket-NetworkUnreachable" ||
             value == "socket-HostUnreachable" || value == "socket-AccessDenied" ||
             value == "socket-ConnectionRefused";
+    }
+
+    private static bool IsRelayUnavailableResult(string value)
+    {
+        return value == "timeout" ||
+            value == "SocketException-AccessDenied" ||
+            value == "SocketException-ConnectionRefused" ||
+            value == "SocketException-TimedOut";
     }
 
     private static string FindReport(string[] report, string prefix)
@@ -590,7 +744,7 @@ internal static class AppContainerProof
     private static List<PolicyFilter> BuildPolicyPlan()
     {
         return new List<PolicyFilter> {
-            new PolicyFilter { Permit = true, IsHardAction = true, Layer = LayerV4, Conditions = new[] { "package", "tcp", "127.0.0.1", "relay-port" } },
+            new PolicyFilter { Permit = true, IsHardAction = true, Layer = LayerV4, Conditions = new[] { "package", "tcp", "127.0.0.1", "target-port" } },
             new PolicyFilter { Permit = false, IsHardAction = true, Layer = LayerV4, Conditions = new[] { "package" } },
             new PolicyFilter { Permit = false, IsHardAction = true, Layer = LayerV6, Conditions = new[] { "package" } }
         };
@@ -624,12 +778,12 @@ internal static class AppContainerProof
                 conditions.Add(addressCondition);
                 conditionValues.Add(addressCondition.ConditionValue.Pointer);
             }
-            else if (condition == "relay-port") conditions.Add(UInt16Condition(RemotePortCondition, (ushort)relayPort));
+            else if (condition == "target-port") conditions.Add(UInt16Condition(RemotePortCondition, (ushort)relayPort));
             else throw new InvalidOperationException("Unknown deterministic WFP condition " + condition);
         }
         var array = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(FwpmFilterCondition0)) * conditions.Count);
         var weightValue = Marshal.AllocHGlobal(sizeof(ulong));
-        var name = Marshal.StringToHGlobalUni(permit ? "Permit exact relay TCP" : "Block other package egress");
+        var name = Marshal.StringToHGlobalUni(permit ? "Permit exact loopback TCP" : "Block other package egress");
         var description = Marshal.StringToHGlobalUni("Temporary dynamic AppContainer proof");
         try
         {
@@ -741,6 +895,12 @@ internal static class AppContainerProof
         var tcpPort = Int32.Parse(args[5]);
         var deniedTcpPort = Int32.Parse(args[6]);
         var udpPort = Int32.Parse(args[7]);
+        var pipeReadHandle = args[8];
+        var pipeWriteHandle = args[9];
+        var retryRelayProbe = args.Length > 10 && args[10] == "1";
+        var testCrossProcessAdapter = args.Length > 11 && args[11] == "1";
+        var adapterPort = args.Length > 12 ? Int32.Parse(args[12]) : 0;
+        var unpermittedAdapterPort = args.Length > 13 ? Int32.Parse(args[13]) : 0;
         var lines = new List<string>();
 
         lines.Add("AppContainer SID=" + GetCurrentAppContainerSid());
@@ -748,7 +908,18 @@ internal static class AppContainerProof
         lines.Add("Granted project read/write=" + TryProjectReadWrite(projectRoot));
         lines.Add("Claude profile directory access=" + TryListDirectory(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude")));
-        lines.Add("Loopback TCP relay=" + TryTcpConnect("127.0.0.1", tcpPort));
+        var relayResult = TryTcpConnect("127.0.0.1", tcpPort);
+        lines.Add("Loopback TCP relay=" + relayResult);
+        if (retryRelayProbe)
+            lines.Add("Loopback TCP relay retry=" + TryTcpConnect("127.0.0.1", tcpPort));
+        lines.Add("Loopback TCP self-connect=" + TryLocalTcpSelfConnection());
+        var unpermittedAdapterResult = "not-requested";
+        var adapterResult = testCrossProcessAdapter && adapterPort > 0
+            ? TryCrossProcessLoopbackAdapter(testRoot, adapterPort, unpermittedAdapterPort, retryRelayProbe, out unpermittedAdapterResult)
+            : "not-requested";
+        lines.Add("Cross-process AppContainer loopback adapter=" + adapterResult);
+        lines.Add("Unpermitted same-AppContainer loopback port=" + unpermittedAdapterResult);
+        lines.Add("AppContainer inherited-pipe bridge=" + TryAnonymousPipeBridge(pipeReadHandle, pipeWriteHandle));
         lines.Add("Other loopback TCP=" + TryTcpConnect("127.0.0.1", deniedTcpPort));
         lines.Add("Loopback UDP send=" + TryUdpSend(udpPort));
         lines.Add("Direct IPv4 TCP=" + TryTcpConnect("1.1.1.1", 443));
@@ -788,10 +959,150 @@ internal static class AppContainerProof
         }
     }
 
+    private static void ExchangeProofPipeBytes(AnonymousPipeServerStream fromContainer, AnonymousPipeServerStream toContainer)
+    {
+        var request = fromContainer.ReadByte();
+        if (request != 0x51) throw new InvalidDataException("The AppContainer named-pipe request marker is invalid.");
+        toContainer.WriteByte(0xa7);
+        toContainer.Flush();
+    }
+
     private static void WriteIdentityReport(string testRoot, string name)
     {
         var lines = new[] { "AppContainer SID=" + GetCurrentAppContainerSid() };
         File.WriteAllLines(Path.Combine(testRoot, name + ".txt"), lines, Encoding.UTF8);
+    }
+
+    private static int RunChild(string[] args)
+    {
+        WriteIdentityReport(args[1], args.Length > 2 ? "adapter-child" : "child");
+        if (args.Length < 3) return 0;
+
+        var port = Int32.Parse(args[2]);
+        var listener = new TcpListener(IPAddress.Loopback, port);
+        var unpermittedPort = args.Length > 3 ? Int32.Parse(args[3]) : 0;
+        var unpermittedListener = unpermittedPort > 0 ? new TcpListener(IPAddress.Loopback, unpermittedPort) : null;
+        try
+        {
+            listener.Start();
+            if (unpermittedListener != null) unpermittedListener.Start();
+            File.WriteAllText(Path.Combine(args[1], "adapter-ready.txt"), "ready", Encoding.ASCII);
+            using (var client = listener.AcceptTcpClient())
+            using (var stream = client.GetStream())
+            {
+                client.ReceiveTimeout = 8000;
+                var request = stream.ReadByte();
+                if (request != 0x35) return 3;
+                stream.WriteByte(0x6a);
+                stream.Flush();
+                if (unpermittedListener != null)
+                {
+                    if (stream.ReadByte() != 0x7c) return 5;
+                    if (unpermittedListener.Pending())
+                    {
+                        using (unpermittedListener.AcceptTcpClient()) { }
+                        File.WriteAllText(Path.Combine(args[1], "unpermitted-adapter-accepted.txt"), "accepted", Encoding.ASCII);
+                        return 4;
+                    }
+                    File.WriteAllText(Path.Combine(args[1], "unpermitted-adapter-clear.txt"), "clear-after-probe", Encoding.ASCII);
+                }
+            }
+            return 0;
+        }
+        finally
+        {
+            listener.Stop();
+            if (unpermittedListener != null) unpermittedListener.Stop();
+        }
+    }
+
+    private static string TryCrossProcessLoopbackAdapter(string testRoot, int port, int unpermittedPort,
+        bool testUnpermittedPort, out string unpermittedResult)
+    {
+        Process adapter = null;
+        var unpermittedPortChecked = false;
+        unpermittedResult = "not-requested";
+        try
+        {
+            var executable = Assembly.GetExecutingAssembly().Location;
+            var adapterArguments = "--child " + Quote(testRoot) + " " + port;
+            if (testUnpermittedPort && unpermittedPort > 0) adapterArguments += " " + unpermittedPort;
+            var start = new ProcessStartInfo(executable, adapterArguments);
+            start.WorkingDirectory = testRoot;
+            start.UseShellExecute = false;
+            adapter = Process.Start(start);
+            if (adapter == null) return "ProcessStartFailed";
+
+            var readyPath = Path.Combine(testRoot, "adapter-ready.txt");
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!File.Exists(readyPath) && !adapter.HasExited && DateTime.UtcNow < deadline)
+                Thread.Sleep(25);
+            if (!File.Exists(readyPath)) return adapter.HasExited ? "AdapterExited" : "AdapterStartTimeout";
+            if (FindReport(File.ReadAllLines(Path.Combine(testRoot, "adapter-child.txt")), "AppContainer SID=") != GetCurrentAppContainerSid())
+                return "AdapterAppContainerMismatch";
+
+            using (var client = new TcpClient(AddressFamily.InterNetwork))
+            {
+                client.ReceiveTimeout = 3000;
+                client.SendTimeout = 3000;
+                IAsyncResult connect = null;
+                try
+                {
+                    connect = client.BeginConnect(IPAddress.Loopback, port, null, null);
+                    if (!connect.AsyncWaitHandle.WaitOne(2500)) return "timeout";
+                    client.EndConnect(connect);
+                }
+                finally { if (connect != null) connect.AsyncWaitHandle.Close(); }
+                using (var stream = client.GetStream())
+                {
+                    stream.WriteByte(0x35);
+                    stream.Flush();
+                    if (stream.ReadByte() != 0x6a) return "InvalidAdapterResponse";
+                    if (testUnpermittedPort && unpermittedPort > 0)
+                    {
+                        unpermittedResult = TryTcpConnect("127.0.0.1", unpermittedPort);
+                        unpermittedPortChecked = true;
+                        stream.WriteByte(0x7c);
+                        stream.Flush();
+                    }
+                }
+            }
+
+            if (!adapter.WaitForExit(5000)) return "AdapterExitTimeout";
+            if (testUnpermittedPort && unpermittedPortChecked && unpermittedResult == "connected") return "UnpermittedPortConnected";
+            if (File.Exists(Path.Combine(testRoot, "unpermitted-adapter-accepted.txt"))) return "UnpermittedPortAccepted";
+            if (testUnpermittedPort && !File.Exists(Path.Combine(testRoot, "unpermitted-adapter-clear.txt"))) return "UnpermittedProbeNotConfirmed";
+            return adapter.ExitCode == 0 ? "connected" : "AdapterExit-" + adapter.ExitCode;
+        }
+        catch (Exception exception)
+        {
+            var socketError = exception as SocketException;
+            return socketError == null ? exception.GetType().Name : exception.GetType().Name + "-" + socketError.SocketErrorCode;
+        }
+        finally
+        {
+            if (adapter != null)
+            {
+                try
+                {
+                    if (!adapter.HasExited) adapter.Kill();
+                    adapter.WaitForExit(5000);
+                }
+                catch { }
+                adapter.Dispose();
+            }
+        }
+    }
+
+    private static void ReadExactly(Stream stream, byte[] buffer, int offset, int count)
+    {
+        while (count > 0)
+        {
+            var read = stream.Read(buffer, offset, count);
+            if (read == 0) throw new EndOfStreamException("The inherited pipe frame ended early.");
+            offset += read;
+            count -= read;
+        }
     }
 
     private static string TryRead(string path)
@@ -839,9 +1150,45 @@ internal static class AppContainerProof
                 client.EndConnect(result);
                 return "connected";
             }
+            catch (SocketException exception) { return "SocketException-" + exception.SocketErrorCode; }
             catch (Exception exception) { return exception.GetType().Name; }
             finally { if (result != null) result.AsyncWaitHandle.Close(); }
         }
+    }
+
+    private static bool VerifyHostListenerHealthy(TcpListener listener)
+    {
+        if (listener.Pending()) return false;
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        try
+        {
+            using (var client = new TcpClient(AddressFamily.InterNetwork))
+            {
+                client.ReceiveTimeout = 2000;
+                client.SendTimeout = 2000;
+                client.Connect(IPAddress.Loopback, port);
+                var deadline = DateTime.UtcNow.AddSeconds(2);
+                while (!listener.Pending() && DateTime.UtcNow < deadline) Thread.Sleep(10);
+                if (!listener.Pending()) return false;
+                using (var clientStream = client.GetStream())
+                using (var accepted = listener.AcceptTcpClient())
+                using (var acceptedStream = accepted.GetStream())
+                {
+                    accepted.ReceiveTimeout = 1000;
+                    clientStream.WriteByte(0x48);
+                    clientStream.Flush();
+                    if (acceptedStream.ReadByte() != 0x48) return false;
+                    acceptedStream.WriteByte(0x49);
+                    acceptedStream.Flush();
+                    if (clientStream.ReadByte() != 0x49) return false;
+                }
+            }
+            Thread.Sleep(250);
+            if (listener.Pending()) return false;
+            Console.WriteLine("Host relay listener health control=passed after the AppContainer denial probes.");
+            return true;
+        }
+        catch { return false; }
     }
 
     private static string TryUdpSend(int port)
@@ -852,6 +1199,52 @@ internal static class AppContainerProof
                 return "sent-" + socket.SendTo(new byte[] { 0x01 }, new IPEndPoint(IPAddress.Loopback, port));
         }
         catch (Exception exception) { return exception.GetType().Name; }
+    }
+
+    private static string TryLocalTcpSelfConnection()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        try
+        {
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var accept = listener.AcceptTcpClientAsync();
+            using (var client = new TcpClient())
+            {
+                client.Connect(IPAddress.Loopback, port);
+                using (accept.GetAwaiter().GetResult()) return "connected";
+            }
+        }
+        catch (Exception exception)
+        {
+            var socketError = exception as SocketException;
+            return socketError == null ? exception.GetType().Name : exception.GetType().Name + "-" + socketError.SocketErrorCode;
+        }
+        finally { listener.Stop(); }
+    }
+
+    private static string TryAnonymousPipeBridge(string readHandle, string writeHandle)
+    {
+        try
+        {
+            var readPipeHandle = new IntPtr(Int64.Parse(readHandle));
+            var writePipeHandle = new IntPtr(Int64.Parse(writeHandle));
+            if (!SetHandleInformation(readPipeHandle, HandleFlagInherit, 0) ||
+                !SetHandleInformation(writePipeHandle, HandleFlagInherit, 0))
+                throw new InvalidOperationException("Could not clear inherited pipe handle flags. Error " + Marshal.GetLastWin32Error());
+            using (var fromHost = new FileStream(new SafeFileHandle(readPipeHandle, true), FileAccess.Read, 1))
+            using (var toHost = new FileStream(new SafeFileHandle(writePipeHandle, true), FileAccess.Write, 1))
+            {
+                toHost.WriteByte(0x51);
+                toHost.Flush();
+                return fromHost.ReadByte() == 0xa7 ? "connected" : "InvalidData";
+            }
+        }
+        catch (Exception exception)
+        {
+            var socketError = exception as SocketException;
+            return socketError == null ? exception.GetType().Name : exception.GetType().Name + "-" + socketError.SocketErrorCode;
+        }
     }
 
     private static string TryDnsLookup(string host)
@@ -911,10 +1304,11 @@ internal static class AppContainerProof
     }
 
     private static int StartInAppContainer(string executablePath, string arguments, string workingDirectory,
-        IntPtr appContainerSid, int timeoutMilliseconds)
+        IntPtr appContainerSid, IntPtr[] inheritedHandles, Action inheritedHandlesCreated, int timeoutMilliseconds)
     {
         IntPtr attributeList = IntPtr.Zero;
         IntPtr attributeValue = IntPtr.Zero;
+        IntPtr handleListValue = IntPtr.Zero;
         IntPtr commandLine = IntPtr.Zero;
         IntPtr job = IntPtr.Zero;
         var startup = new StartupInfoEx();
@@ -925,9 +1319,11 @@ internal static class AppContainerProof
         {
             job = CreateProofJob();
             var attributeSize = IntPtr.Zero;
-            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attributeSize);
+            if (!InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref attributeSize) &&
+                Marshal.GetLastWin32Error() != ErrorInsufficientBuffer)
+                throw new InvalidOperationException("Could not determine process attribute storage size. Error " + Marshal.GetLastWin32Error());
             attributeList = Marshal.AllocHGlobal(attributeSize);
-            if (!InitializeProcThreadAttributeList(attributeList, 1, 0, ref attributeSize))
+            if (!InitializeProcThreadAttributeList(attributeList, 2, 0, ref attributeSize))
                 throw new InvalidOperationException("InitializeProcThreadAttributeList failed. Error " + Marshal.GetLastWin32Error());
 
             var capabilities = new SecurityCapabilities();
@@ -940,12 +1336,19 @@ internal static class AppContainerProof
                 attributeValue, (IntPtr)Marshal.SizeOf(typeof(SecurityCapabilities)), IntPtr.Zero, IntPtr.Zero))
                 throw new InvalidOperationException("UpdateProcThreadAttribute failed. Error " + Marshal.GetLastWin32Error());
 
+            handleListValue = Marshal.AllocHGlobal(IntPtr.Size * inheritedHandles.Length);
+            for (var i = 0; i < inheritedHandles.Length; i++) Marshal.WriteIntPtr(handleListValue, i * IntPtr.Size, inheritedHandles[i]);
+            if (!UpdateProcThreadAttribute(attributeList, 0, (IntPtr)ProcThreadAttributeHandleList,
+                handleListValue, (IntPtr)(IntPtr.Size * inheritedHandles.Length), IntPtr.Zero, IntPtr.Zero))
+                throw new InvalidOperationException("UpdateProcThreadAttribute for inherited pipe handles failed. Error " + Marshal.GetLastWin32Error());
+
             startup.AttributeList = attributeList;
             commandLine = Marshal.StringToHGlobalUni(Quote(executablePath) + " " + arguments);
-            var created = CreateProcessW(executablePath, commandLine, IntPtr.Zero, IntPtr.Zero, false,
+            var created = CreateProcessW(executablePath, commandLine, IntPtr.Zero, IntPtr.Zero, true,
                 ExtendedStartupInfoPresent | CreateUnicodeEnvironment | CreateSuspended, IntPtr.Zero, workingDirectory,
                 ref startup, out process);
             if (!created) throw new InvalidOperationException("CreateProcessW failed. Error " + Marshal.GetLastWin32Error());
+            if (inheritedHandlesCreated != null) inheritedHandlesCreated();
             if (!AssignProcessToJobObject(job, process.Process))
                 throw new InvalidOperationException("AssignProcessToJobObject failed. Error " + Marshal.GetLastWin32Error());
             if (ResumeThread(process.Thread) == UInt32.MaxValue)
@@ -976,6 +1379,7 @@ internal static class AppContainerProof
                 Marshal.FreeHGlobal(attributeList);
             }
             if (attributeValue != IntPtr.Zero) Marshal.FreeHGlobal(attributeValue);
+            if (handleListValue != IntPtr.Zero) Marshal.FreeHGlobal(handleListValue);
             if (commandLine != IntPtr.Zero) Marshal.FreeHGlobal(commandLine);
         }
     }
@@ -1308,6 +1712,10 @@ internal static class AppContainerProof
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
