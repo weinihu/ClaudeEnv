@@ -142,7 +142,7 @@ internal static class AppContainerProof
                 Console.WriteLine("Unrelated host direct IPv4 TCP before policy=connected.");
                 priorLoopback = GetLoopbackExemptions();
                 WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback);
-                networkCapability = CapabilityInfo.Create("internetClient");
+                networkCapability = CapabilityInfo.Create("privateNetworkClientServer");
             }
             CreateAppContainerProfile(profileName, networkCapability, out appContainerSid);
             if (wfpEnabled) WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback, GetSidString(appContainerSid));
@@ -299,13 +299,13 @@ internal static class AppContainerProof
                 throw new InvalidOperationException("The WFP loopback address condition is not encoded in host order.");
         }
         finally { Marshal.FreeHGlobal(loopbackCondition.ConditionValue.Pointer); }
-        using (var networkCapability = CapabilityInfo.Create("internetClient"))
+        using (var networkCapability = CapabilityInfo.Create("privateNetworkClientServer"))
         {
             var capabilitySid = GetSidString(networkCapability.Sid);
             if (!capabilitySid.StartsWith("S-1-15-3-", StringComparison.Ordinal))
-                throw new InvalidOperationException("The internetClient capability did not produce an AppContainer capability SID.");
+                throw new InvalidOperationException("The privateNetworkClientServer capability did not produce an AppContainer capability SID.");
         }
-        Console.WriteLine("WFP plan, x64 interop layouts, and internetClient capability SID self-test passed.");
+        Console.WriteLine("WFP plan, x64 interop layouts, and privateNetworkClientServer capability SID self-test passed.");
         return 0;
     }
 
@@ -510,7 +510,9 @@ internal static class AppContainerProof
         foreach (var key in new[] { "Direct IPv4 TCP=", "Direct IPv6 TCP=", "Direct UDP DNS=", "System DNS lookup=" })
         {
             var value = FindReport(report, key);
-            if (value == "connected" || value.StartsWith("resolved-", StringComparison.Ordinal) || value.StartsWith("received-", StringComparison.Ordinal))
+            if (value == "connected" || value.StartsWith("resolved-", StringComparison.Ordinal) ||
+                value.StartsWith("received-", StringComparison.Ordinal) ||
+                (key == "System DNS lookup=" && value.IndexOf("HostNotFound", StringComparison.OrdinalIgnoreCase) >= 0))
                 throw new InvalidOperationException("WFP proof failed: " + key + value);
             Console.WriteLine(key + "blocked (" + value + ").");
         }
@@ -798,7 +800,7 @@ internal static class AppContainerProof
         lines.Add("Direct IPv4 TCP=" + TryTcpConnect("1.1.1.1", 443));
         lines.Add("Direct IPv6 TCP=" + TryTcpConnect("2606:4700:4700::1111", 443));
         lines.Add("Direct UDP DNS=" + TryUdpDnsQuery("1.1.1.1", "example.com"));
-        lines.Add("System DNS lookup=" + TryDnsLookup("example.com"));
+        lines.Add("System DNS lookup=" + TryDnsLookup(Guid.NewGuid().ToString("N") + ".example.com"));
         lines.Add("Claude Code version=" + TryClaudeVersion(claudePath));
 
         File.WriteAllLines(Path.Combine(testRoot, "parent.txt"), lines.ToArray(), Encoding.UTF8);
@@ -898,6 +900,7 @@ internal static class AppContainerProof
     private static string TryDnsLookup(string host)
     {
         try { return "resolved-" + Dns.GetHostAddresses(host).Length; }
+        catch (SocketException exception) { return "socket-" + exception.SocketErrorCode; }
         catch (Exception exception) { return exception.GetType().Name; }
     }
 
