@@ -87,19 +87,19 @@ Move the minimal native WFP structures and methods from `work/windows-isolation/
 
 The offline fixture confirms the exact filter plan, native hard/soft action flags, profile SID shape, recovery identity, and x64 structure sizes and offsets. The proof harness self-test uses the same hard-permit flag mapping. These checks do not exercise WFP installation or egress enforcement.
 
-- [ ] **Step 2: Add hosted WFP session fixtures**
+- [x] **Step 2: Add hosted WFP session fixtures**
 
 Extend the hosted `AppContainerProof` fixture. Use an in-container adapter server under the same AppContainer SID and a byte-identical copy of the native Claude CLI. Assert the AppContainer reaches only the exact adapter port without changing the global loopback exemption list, cannot reach the host relay, a second loopback TCP listener, loopback UDP, direct IPv4/IPv6 TCP, or direct UDP DNS, and retains its AppContainer SID in every Job Object child. Keep unrelated host loopback and direct IPv4 probes available before and after.
 
-- [ ] **Step 3: Verify exception and abrupt-exit cleanup**
+- [x] **Step 3: Verify exception and abrupt-exit cleanup**
 
 Inject failure after persistent WFP denies and the exact adapter-port permit are active and verify profile, filters, ACL entries, Job Object processes, and recovery directory return to their baseline. Assert the machine-wide loopback exemption list remains unchanged. Then terminate a proof owner process after activation and run the one-click recovery command.
 
-- [ ] **Step 4: Run the hosted WFP fixture**
+- [x] **Step 4: Run the hosted WFP fixture**
 
 Run the existing `windows-source.yml` elevated WFP step with the new client class and proof. It must preserve the no-network-capability DNS ETW result from `docs/windows-wfp-proof-harness.md`.
 
-- [ ] **Step 5: Review the task**
+- [x] **Step 5: Review the task**
 
 Review native struct layouts, persistent state ownership, cleanup order, process lifetime, profile ACLs, and no-capability DNS behavior. Do not proceed until the hosted proof passes.
 
