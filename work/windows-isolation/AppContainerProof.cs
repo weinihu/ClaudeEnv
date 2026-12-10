@@ -33,6 +33,7 @@ internal static class AppContainerProof
     private const uint FwpSid = 13;
     private const uint FwpV4AddressMask = 0x00000100;
     private const uint SeGroupEnabled = 0x00000004;
+    private const uint RelayLoopbackAddressHostOrder = 0x7f000001;
     private const int TokenAppContainerSid = 31;
 
     private static int Main(string[] args)
@@ -288,6 +289,15 @@ internal static class AppContainerProof
             !plan.Find(item => item.Permit).IsHardAction ||
             plan.FindAll(item => !item.Permit && item.IsHardAction).Count != 2)
             throw new InvalidOperationException("The deterministic WFP filter plan is invalid.");
+        var loopbackCondition = V4AddressCondition(RemoteAddressCondition, RelayLoopbackAddressHostOrder, UInt32.MaxValue);
+        try
+        {
+            var addressAndMask = (FwpV4AddressAndMask)Marshal.PtrToStructure(
+                loopbackCondition.ConditionValue.Pointer, typeof(FwpV4AddressAndMask));
+            if (addressAndMask.Address != RelayLoopbackAddressHostOrder || addressAndMask.Mask != UInt32.MaxValue)
+                throw new InvalidOperationException("The WFP loopback address condition is not encoded in host order.");
+        }
+        finally { Marshal.FreeHGlobal(loopbackCondition.ConditionValue.Pointer); }
         using (var networkCapability = CapabilityInfo.Create("internetClient"))
         {
             var capabilitySid = GetSidString(networkCapability.Sid);
@@ -561,7 +571,7 @@ internal static class AppContainerProof
             else if (condition == "tcp") conditions.Add(UInt8Condition(ProtocolCondition, 6));
             else if (condition == "127.0.0.1")
             {
-                var addressCondition = V4AddressCondition(RemoteAddressCondition, 0x0100007f, 0xffffffff);
+                var addressCondition = V4AddressCondition(RemoteAddressCondition, RelayLoopbackAddressHostOrder, UInt32.MaxValue);
                 conditions.Add(addressCondition);
                 conditionValues.Add(addressCondition.ConditionValue.Pointer);
             }
