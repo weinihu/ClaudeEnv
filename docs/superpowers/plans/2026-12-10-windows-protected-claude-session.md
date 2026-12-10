@@ -152,18 +152,18 @@ Review UAC handling, LocalSystem service rights, named-pipe ACLs, caller token a
 **Files:**
 - Create: `work/sales/ProtectedHttpConnectAdapter.cs`
 - Create: `work/sales/AdapterTunnelProtocol.cs`
-- Create: `work/sales/AdapterTunnelProtocolTests.cs`
-- Modify: `work/sales/build.ps1`
 - Modify: `work/sales/SalesTests.cs`
+- Modify: `work/sales/build.ps1`
 
 **Interfaces:**
-- `ProtectedHttpConnectAdapter.Run(int listenPort, Stream brokerInput, Stream brokerOutput, CancellationToken stop)` binds only `127.0.0.1`, accepts HTTP CONNECT, and assigns one unique stream ID per client connection.
-- `AdapterTunnelProtocol` encodes bounded `Open`, `Opened`, `Data`, `Close`, and `Error` frames with a 32-bit frame length, 64-bit stream ID, per-stream byte ceiling, and aggregate byte ceiling.
+- `ProtectedHttpConnectAdapter.Run(int listenPort, Stream brokerInput, Stream brokerOutput, CancellationToken stop)` binds only `127.0.0.1`, accepts HTTP CONNECT, and assigns one monotonically increasing stream ID per client connection.
+- `AdapterTunnelProtocol` encodes a four-byte little-endian frame length followed by a one-byte type, eight-byte little-endian stream ID, and payload. The total frame is limited to 65,536 bytes, including the nine-byte type/id header. At most 64 streams may be active. Each stream sends one bounded frame at a time, with the adapter enforcing a 4 MiB aggregate queue budget.
+- `Open` carries a strict UTF-8 authority up to 4,096 bytes. `Opened` carries a two-byte big-endian HTTP status. `Data` carries opaque bytes. `Close` uses `0x01` to close the sender's write direction. `Error` carries a strict UTF-8 message up to 1,024 bytes. Stream IDs are nonzero, strictly increasing, and never reused within a session.
 - `ProtectionBroker` opens one local relay connection per adapter stream, sends an HTTP CONNECT to the configured Mihomo loopback proxy, and multiplexes tunnel bytes to the adapter.
 
-- [ ] **Step 1: Add protocol framing and concurrency tests**
+- [x] **Step 1: Add protocol framing and concurrency tests**
 
-Test malformed and oversized frames, duplicate stream IDs, unknown IDs, concurrent stream isolation, half-close, upstream refusal, stalled reads, and cancellation. Verify control cancellation closes all streams without waiting for a blocked data read.
+Write the `SalesTests` mode before implementation and confirm compilation fails because the adapter protocol types are missing. Then test truncated and oversized frames, invalid UTF-8, wrong-endpoint, unknown and duplicate stream IDs, out-of-order Open/Opened/Data/Close frames, the 64-stream cap, concurrent writes, bidirectional half-close, the maximum frame size, and refusal of data after an unsuccessful `Opened` status. The frame decoder validates the length before allocating payload storage. The codec tests passed on Windows with the repository's pinned .NET Framework compiler. Stalled reads, queue-budget enforcement, cancellation, and relay failures remain in Steps 2–4.
 
 - [ ] **Step 2: Implement the loopback-only CONNECT listener**
 

@@ -49,6 +49,11 @@ internal static class SalesTests
             TestProtectedHostProtocol();
             return;
         }
+        if (args.Length == 1 && args[0] == "--adapter-tunnel-protocol")
+        {
+            TestAdapterTunnelProtocol();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--windows-registry-proxy-environment")
         {
             TestWindowsRegistryProxyEnvironment();
@@ -150,6 +155,326 @@ internal static class SalesTests
         catch (InvalidDataException) { oversizedWriteRejected = true; }
         Check(oversizedWriteRejected, "protected host rejects an oversized outgoing message");
         Console.WriteLine("PROTECTED_HOST_PROTOCOL=PASS");
+    }
+
+    private static void TestAdapterTunnelProtocol()
+    {
+        using (var wire = new MemoryStream())
+        {
+            var protocol = new AdapterTunnelProtocol(null, wire, AdapterTunnelEndpoint.Adapter);
+            protocol.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Open, 0x0102030405060708UL,
+                new byte[] { (byte)'x' }));
+            var expectedWire = new byte[] {
+                10, 0, 0, 0,
+                (byte)AdapterTunnelFrameType.Open,
+                8, 7, 6, 5, 4, 3, 2, 1,
+                (byte)'x'
+            };
+            Check(wire.ToArray().SequenceEqual(expectedWire),
+                "adapter tunnel wire format uses little-endian length and stream id fields");
+        }
+
+        var frames = new[] {
+            new AdapterTunnelFrame(AdapterTunnelFrameType.Open, 1, Encoding.UTF8.GetBytes("api.anthropic.com:443")),
+            new AdapterTunnelFrame(AdapterTunnelFrameType.Opened, 1, new byte[] { 0x00, 0xc8 }),
+            new AdapterTunnelFrame(AdapterTunnelFrameType.Data, 1, new byte[] { 0x16, 0x03, 0x01 }),
+            new AdapterTunnelFrame(AdapterTunnelFrameType.Close, 1, new byte[] { 0x01 }),
+            new AdapterTunnelFrame(AdapterTunnelFrameType.Error, 2, Encoding.UTF8.GetBytes("upstream refused"))
+        };
+        using (var adapterToBroker = new TestDuplexStream())
+        using (var brokerToAdapter = new TestDuplexStream())
+        {
+            var adapter = new AdapterTunnelProtocol(brokerToAdapter.Reader, adapterToBroker.Writer, AdapterTunnelEndpoint.Adapter);
+            var broker = new AdapterTunnelProtocol(adapterToBroker.Reader, brokerToAdapter.Writer, AdapterTunnelEndpoint.Broker);
+            adapter.WriteFrame(frames[0]);
+            Check(SameFrame(frames[0], broker.ReadFrame()), "adapter tunnel open frame round-trips");
+            broker.WriteFrame(frames[1]);
+            Check(SameFrame(frames[1], adapter.ReadFrame()), "adapter tunnel open response round-trips");
+            adapter.WriteFrame(frames[2]);
+            Check(SameFrame(frames[2], broker.ReadFrame()), "adapter tunnel data frame round-trips");
+            adapter.WriteFrame(frames[3]);
+            Check(SameFrame(frames[3], broker.ReadFrame()), "adapter tunnel supports a one-direction half-close");
+            var dataAfterLocalHalfCloseRejected = false;
+            try { adapter.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Data, 1, new byte[] { 0x16 })); }
+            catch (InvalidDataException) { dataAfterLocalHalfCloseRejected = true; }
+            Check(dataAfterLocalHalfCloseRejected, "adapter tunnel rejects data after the sender half-closes");
+            broker.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Data, 1, new byte[] { 0x16, 0x03, 0x03 }));
+            Check(adapter.ReadFrame().Payload.SequenceEqual(new byte[] { 0x16, 0x03, 0x03 }),
+                "adapter tunnel permits the reverse direction after a half-close");
+            broker.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Close, 1, new byte[] { 0x01 }));
+            Check(adapter.ReadFrame().Type == AdapterTunnelFrameType.Close, "adapter tunnel completes a stream after both half-closes");
+
+            adapter.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Open, 2, Encoding.UTF8.GetBytes("api.anthropic.com:443")));
+            broker.ReadFrame();
+            broker.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Error, 2, frames[4].Payload));
+            Check(SameFrame(frames[4], adapter.ReadFrame()), "adapter tunnel error frame round-trips");
+
+            adapter.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Open, 3, Encoding.UTF8.GetBytes("api.anthropic.com:443")));
+            broker.ReadFrame();
+            broker.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Opened, 3, new byte[] { 0x01, 0x97 }));
+            adapter.ReadFrame();
+            var dataAfterRefusalRejected = false;
+            try { adapter.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Data, 3, new byte[] { 0x01 })); }
+            catch (InvalidDataException) { dataAfterRefusalRejected = true; }
+            Check(dataAfterRefusalRejected, "adapter tunnel blocks data after an unsuccessful upstream open");
+            adapter.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Close, 3, new byte[] { 0x01 }));
+            broker.ReadFrame();
+            broker.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Close, 3, new byte[] { 0x01 }));
+            adapter.ReadFrame();
+            Check(adapter.ReadFrame() == null && broker.ReadFrame() == null,
+                "adapter tunnel recognizes clean end of input between frames");
+        }
+
+        using (var adapterToBroker = new TestDuplexStream())
+        using (var brokerToAdapter = new TestDuplexStream())
+        {
+            var writer = new AdapterTunnelProtocol(brokerToAdapter.Reader, adapterToBroker.Writer, AdapterTunnelEndpoint.Adapter);
+            var reader = new AdapterTunnelProtocol(adapterToBroker.Reader, brokerToAdapter.Writer, AdapterTunnelEndpoint.Broker);
+            const int concurrentStreams = 8;
+            const int framesPerStream = 25;
+            for (var worker = 1; worker <= concurrentStreams; worker++)
+                writer.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Open, (ulong)worker, Encoding.UTF8.GetBytes("api.anthropic.com:443")));
+            for (var worker = 1; worker <= concurrentStreams; worker++) reader.ReadFrame();
+            for (var worker = 1; worker <= concurrentStreams; worker++)
+                reader.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Opened, (ulong)worker, new byte[] { 0x00, 0xc8 }));
+            for (var worker = 1; worker <= concurrentStreams; worker++) writer.ReadFrame();
+            var writers = Enumerable.Range(1, concurrentStreams).Select(worker => Task.Run(() => {
+                for (var index = 0; index < framesPerStream; index++)
+                {
+                    var streamId = (ulong)worker;
+                    var payload = BitConverter.GetBytes(streamId);
+                    writer.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Data, streamId, payload));
+                }
+            })).ToArray();
+            Task.WaitAll(writers);
+
+            var countsByStream = new Dictionary<ulong, int>();
+            for (var index = 0; index < concurrentStreams * framesPerStream; index++)
+            {
+                var concurrentFrame = reader.ReadFrame();
+                Check(concurrentFrame.Type == AdapterTunnelFrameType.Data &&
+                    BitConverter.ToUInt64(concurrentFrame.Payload, 0) == concurrentFrame.StreamId,
+                    "concurrent adapter tunnel writes preserve frame boundaries and stream isolation");
+                if (!countsByStream.ContainsKey(concurrentFrame.StreamId)) countsByStream[concurrentFrame.StreamId] = 0;
+                countsByStream[concurrentFrame.StreamId]++;
+            }
+            Check(countsByStream.Count == concurrentStreams && countsByStream.Values.All(value => value == framesPerStream),
+                "concurrent adapter tunnel writer emits isolated frames for every active stream");
+        }
+
+        ExpectAdapterTunnelFailure(FrameBytes(0), "adapter tunnel rejects an empty frame");
+        ExpectAdapterTunnelFailure(FrameBytes(8), "adapter tunnel rejects a frame without a complete stream id");
+        ExpectAdapterTunnelFailure(FrameBytes(AdapterTunnelProtocol.MaximumFrameLength + 1), "adapter tunnel rejects an oversized frame before allocation");
+        ExpectAdapterTunnelFailure(FrameBytes(10).Concat(new byte[] { 3, 1, 0, 0, 0, 0, 0, 0, 0 }).ToArray(), "adapter tunnel rejects a truncated frame body");
+        ExpectAdapterTunnelFailure(EncodeRawFrame(255, 1, new byte[0]), "adapter tunnel rejects an unknown frame type");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Data, 0, new byte[] { 1 }), "adapter tunnel rejects stream id zero");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Data, 1, new byte[0]), "adapter tunnel rejects empty data frames");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Close, 1, new byte[] { 0x80 }), "adapter tunnel rejects unsupported close flags");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Opened, 1, new byte[] { 0 }), "adapter tunnel rejects malformed open response frames");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Open, 1, Encoding.UTF8.GetBytes("api.anthropic.com:443")),
+            AdapterTunnelEndpoint.Adapter, "adapter endpoint rejects a peer-initiated stream");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Open, 1, new byte[] { 0xc3, 0x28 }), "adapter tunnel rejects invalid UTF-8 authorities");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Open, 1, Encoding.UTF8.GetBytes(new string('a', 4097))), "adapter tunnel rejects oversized authorities");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Data, 77, new byte[] { 0x01 }), "adapter tunnel rejects data for an unknown stream");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Open, 77, Encoding.UTF8.GetBytes("api.anthropic.com:443"))
+            .Concat(EncodeRawFrame((byte)AdapterTunnelFrameType.Open, 77, Encoding.UTF8.GetBytes("api.anthropic.com:443"))).ToArray(),
+            "adapter tunnel rejects duplicate stream ids");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Open, 78, Encoding.UTF8.GetBytes("api.anthropic.com:443"))
+            .Concat(EncodeRawFrame((byte)AdapterTunnelFrameType.Data, 78, new byte[] { 0x01 })).ToArray(),
+            "adapter tunnel rejects data before the open handshake completes");
+        ExpectAdapterTunnelFailure(EncodeRawFrame((byte)AdapterTunnelFrameType.Open, 79, Encoding.UTF8.GetBytes("api.anthropic.com:443"))
+            .Concat(EncodeRawFrame((byte)AdapterTunnelFrameType.Opened, 79, new byte[] { 0x00, 0x00 })).ToArray(),
+            "adapter tunnel rejects invalid HTTP open status codes");
+        ExpectAdapterTunnelFramesAccepted(WriteOpenFrames(AdapterTunnelProtocol.MaximumConcurrentStreams),
+            "adapter tunnel accepts exactly its maximum concurrent streams");
+        ExpectAdapterTunnelFailure(WriteFramesBeyondConcurrentLimit(), "adapter tunnel enforces its concurrent stream limit");
+
+        var largePayload = new byte[AdapterTunnelProtocol.MaximumFrameLength - AdapterTunnelProtocol.FrameHeaderLength];
+        var oversizedPayloadRejected = false;
+        try
+        {
+            using (var output = new MemoryStream())
+                new AdapterTunnelProtocol(null, output, AdapterTunnelEndpoint.Adapter)
+                    .WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Data, 1, new byte[largePayload.Length + 1]));
+        }
+        catch (InvalidDataException) { oversizedPayloadRejected = true; }
+        Check(oversizedPayloadRejected, "adapter tunnel rejects oversized outgoing frames");
+
+        using (var adapterToBroker = new TestDuplexStream())
+        using (var brokerToAdapter = new TestDuplexStream())
+        {
+            var adapter = new AdapterTunnelProtocol(brokerToAdapter.Reader, adapterToBroker.Writer, AdapterTunnelEndpoint.Adapter);
+            var broker = new AdapterTunnelProtocol(adapterToBroker.Reader, brokerToAdapter.Writer, AdapterTunnelEndpoint.Broker);
+            adapter.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Open, 1, Encoding.UTF8.GetBytes("api.anthropic.com:443")));
+            broker.ReadFrame();
+            broker.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Opened, 1, new byte[] { 0x00, 0xc8 }));
+            adapter.ReadFrame();
+            var maximumPayload = new byte[AdapterTunnelProtocol.MaximumDataLength];
+            adapter.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Data, 1, maximumPayload));
+            Check(broker.ReadFrame().Payload.Length == AdapterTunnelProtocol.MaximumDataLength,
+                "adapter tunnel accepts the maximum allowed data payload");
+        }
+
+        var brokerOpenRejected = false;
+        try
+        {
+            using (var output = new MemoryStream())
+                new AdapterTunnelProtocol(null, output, AdapterTunnelEndpoint.Broker)
+                    .WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Open, 1, Encoding.UTF8.GetBytes("api.anthropic.com:443")));
+        }
+        catch (InvalidDataException) { brokerOpenRejected = true; }
+        Check(brokerOpenRejected, "broker endpoint cannot initiate an adapter tunnel stream");
+        Console.WriteLine("ADAPTER_TUNNEL_PROTOCOL=PASS");
+    }
+
+    private static bool SameFrame(AdapterTunnelFrame expected, AdapterTunnelFrame actual)
+    {
+        return actual != null && actual.Type == expected.Type && actual.StreamId == expected.StreamId &&
+            actual.Payload.SequenceEqual(expected.Payload);
+    }
+
+    private static byte[] WriteFramesBeyondConcurrentLimit()
+    {
+        return WriteOpenFrames(AdapterTunnelProtocol.MaximumConcurrentStreams + 1);
+    }
+
+    private static byte[] WriteOpenFrames(int streamCount)
+    {
+        using (var frames = new MemoryStream())
+        {
+            for (var streamId = 1; streamId <= streamCount; streamId++)
+            {
+                var frame = EncodeRawFrame((byte)AdapterTunnelFrameType.Open, (ulong)streamId,
+                    Encoding.UTF8.GetBytes("api.anthropic.com:443"));
+                frames.Write(frame, 0, frame.Length);
+            }
+            return frames.ToArray();
+        }
+    }
+
+    private static void ExpectAdapterTunnelFramesAccepted(byte[] wire, string check)
+    {
+        using (var stream = new MemoryStream(wire))
+        {
+            var protocol = new AdapterTunnelProtocol(stream, null, AdapterTunnelEndpoint.Broker);
+            var framesRead = 0;
+            while (protocol.ReadFrame() != null) framesRead++;
+            Check(framesRead == AdapterTunnelProtocol.MaximumConcurrentStreams, check);
+        }
+    }
+
+    private static byte[] FrameBytes(int frameLength)
+    {
+        return new[] { (byte)frameLength, (byte)(frameLength >> 8), (byte)(frameLength >> 16), (byte)(frameLength >> 24) };
+    }
+
+    private static byte[] EncodeRawFrame(byte frameType, ulong streamId, byte[] payload)
+    {
+        var frameLength = AdapterTunnelProtocol.FrameHeaderLength + payload.Length;
+        var frame = new byte[4 + frameLength];
+        Buffer.BlockCopy(FrameBytes(frameLength), 0, frame, 0, 4);
+        frame[4] = frameType;
+        for (var i = 0; i < 8; i++) frame[5 + i] = (byte)(streamId >> (i * 8));
+        Buffer.BlockCopy(payload, 0, frame, 13, payload.Length);
+        return frame;
+    }
+
+    private static void ExpectAdapterTunnelFailure(byte[] wire, string check)
+    {
+        ExpectAdapterTunnelFailure(wire, AdapterTunnelEndpoint.Broker, check);
+    }
+
+    private static void ExpectAdapterTunnelFailure(byte[] wire, AdapterTunnelEndpoint endpoint, string check)
+    {
+        var rejected = false;
+        try
+        {
+            using (var stream = new MemoryStream(wire))
+            {
+                var protocol = new AdapterTunnelProtocol(stream, null, endpoint);
+                while (protocol.ReadFrame() != null) { }
+            }
+        }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected, check);
+    }
+
+    private sealed class TestDuplexStream : IDisposable
+    {
+        private readonly MemoryStream _buffer = new MemoryStream();
+        private readonly object _gate = new object();
+        private readonly ReaderEnd _reader;
+        private readonly WriterEnd _writer;
+
+        internal TestDuplexStream()
+        {
+            _reader = new ReaderEnd(this);
+            _writer = new WriterEnd(this);
+        }
+
+        internal Stream Reader { get { return _reader; } }
+        internal Stream Writer { get { return _writer; } }
+
+        public void Dispose() { _buffer.Dispose(); }
+
+        private sealed class ReaderEnd : Stream
+        {
+            private readonly TestDuplexStream _owner;
+            private long _position;
+            internal ReaderEnd(TestDuplexStream owner) { _owner = owner; }
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { lock (_owner._gate) return _owner._buffer.Length; } }
+            public override long Position { get { return _position; } set { throw new NotSupportedException(); } }
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                lock (_owner._gate)
+                {
+                    _owner._buffer.Position = _position;
+                    var read = _owner._buffer.Read(buffer, offset, count);
+                    _position = _owner._buffer.Position;
+                    return read;
+                }
+            }
+            public override int ReadByte()
+            {
+                lock (_owner._gate)
+                {
+                    _owner._buffer.Position = _position;
+                    var value = _owner._buffer.ReadByte();
+                    _position = _owner._buffer.Position;
+                    return value;
+                }
+            }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        }
+
+        private sealed class WriterEnd : Stream
+        {
+            private readonly TestDuplexStream _owner;
+            internal WriterEnd(TestDuplexStream owner) { _owner = owner; }
+            public override bool CanRead { get { return false; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return true; } }
+            public override long Length { get { lock (_owner._gate) return _owner._buffer.Length; } }
+            public override long Position { get { return Length; } set { throw new NotSupportedException(); } }
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                lock (_owner._gate)
+                {
+                    _owner._buffer.Position = _owner._buffer.Length;
+                    _owner._buffer.Write(buffer, offset, count);
+                }
+            }
+            public override void Flush() { }
+            public override int Read(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+        }
     }
 
     private static void ExpectProtocolFailure(byte[] frame, string check)
