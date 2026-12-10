@@ -29,3 +29,8 @@ No real service, elevation, WFP, proxy, firewall, DNS, or loopback settings were
 ## Remaining Step 4 dependency
 
 The full contract cases cannot exercise production behavior until `ProtectionServiceInstallRequest`, `ProtectionServicePackage`, `IProtectionServiceOperations`, and `ProtectionServiceInstaller` are added. The current focused mode proves the test executable builds and fails at the intended executable assertion.
+
+## Contract fixture completion
+
+The fixture now late-binds the exact Step 4 API contract. It creates runtime proxies for the two interfaces, records and mutates fake service/file state, and encodes parser rejection, invalid package/path/hash rejection, valid install settings and bytes, idempotence, conflicting registrations, restore hash refusal, and preservation of unrelated fixture data. The focused run still reaches the intended first missing API assertion. The build succeeded after fixing one compile-time cast in the proxy.
+
