@@ -14,7 +14,8 @@ internal static class ProtectionServiceInstallTests
         private readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         internal readonly List<string> Calls = new List<string>();
         internal int Mutations;
-        internal RuntimeFake(Type interfaceType) : base(interfaceType) { }
+        internal List<string> Order;
+        internal RuntimeFake(Type interfaceType, List<string> order) : base(interfaceType) { Order = order; }
         internal void SeedFile(string path, byte[] bytes) { files[path] = (byte[])bytes.Clone(); }
         internal byte[] GetFile(string path) { byte[] b; return files.TryGetValue(path, out b) ? (byte[])b.Clone() : null; }
         internal object GetService(string name) { object value; return registrations.TryGetValue(name, out value) ? value : null; }
@@ -25,6 +26,7 @@ internal static class ProtectionServiceInstallTests
             var args = call.Args;
             object result = null;
             Calls.Add(call.MethodName);
+            Order.Add(call.MethodName);
             if (call.MethodName == "Query") result = GetService((string)args[0]);
             else if (call.MethodName == "Install")
             {
@@ -71,7 +73,10 @@ internal static class ProtectionServiceInstallTests
             var image = "protection-host.exe";
             var path = Path.Combine(root, image);
             var package = packageType.GetMethod("CreateFixture").Invoke(null, new object[] { "ClaudeProtectionFixture", root, image, bytes, hash });
-            var scm = new RuntimeFake(scmType); var files = new RuntimeFake(fileType);
+            Assert((string)Property(package, "ServiceName") == "ClaudeProtectionFixture" && (string)Property(package, "InstallRoot") == root && (string)Property(package, "ExecutableName") == image && (string)Property(package, "Sha256") == hash && BytesEqual(bytes, (byte[])Property(package, "ImageBytes")), "fixture package fields differ");
+            foreach (var property in packageType.GetProperties()) Assert(!property.CanWrite, "mutable package property " + property.Name);
+            var order = new List<string>();
+            var scm = new RuntimeFake(scmType, order); var files = new RuntimeFake(fileType, order);
             var scmProxy = scm.GetTransparentProxy(); var fileProxy = files.GetTransparentProxy();
             var parse = requestType.GetMethod("Parse"); var execute = installerType.GetMethod("Execute");
 
@@ -96,11 +101,11 @@ internal static class ProtectionServiceInstallTests
             Assert(BytesEqual(bytes, files.GetFile(path)), "installed bytes differ from package bytes");
             var installed = scm.GetService("ClaudeProtectionFixture");
             Assert(installed != null && (string)Property(installed, "ImagePath") == path && (string)Property(installed, "AccountName") == "LocalSystem" && (string)Property(installed, "StartType") == "Automatic", "registration identity or settings differ");
-            var callsAfterInstall = scm.Calls.Count + files.Calls.Count;
+            var callsAfterInstall = scm.Calls.Count + files.Calls.Count; order.Clear();
             execute.Invoke(null, new[] { install, package, scmProxy, fileProxy });
             Assert(callsAfterInstall == scm.Calls.Count + files.Calls.Count, "repeat install mutated matching service or image");
 
-            foreach (var conflict in new[] { Registration(registrationType, "ClaudeProtectionFixture", path + ".other", "LocalSystem", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "Other", "Automatic", hash, false) })
+            foreach (var conflict in new[] { Registration(registrationType, "ClaudeProtectionFixture", path + ".other", "LocalSystem", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "Other", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "LocalSystem", "Automatic", Hash(new byte[] { 3 }), false) })
             {
                 scm.SeedService("ClaudeProtectionFixture", conflict); files.SeedFile(path, bytes);
                 var before = scm.Mutations + files.Mutations;
@@ -119,7 +124,7 @@ internal static class ProtectionServiceInstallTests
             files.SeedFile(path, new byte[] { 0 });
             var remove = parse.Invoke(null, new object[] { new[] { "remove-protection-service" } });
             var beforeRestore = scm.Calls.Count + files.Calls.Count;
-            ExpectFailure(delegate { execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy }); }, "installed digest mismatch accepted on restore");
+            ExpectFailure(delegate { execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy }); }, typeof(InvalidOperationException), "installed digest mismatch accepted on restore");
             Assert(beforeRestore == scm.Calls.Count + files.Calls.Count, "hash mismatch reached stop/remove/delete");
             files.SeedFile(path, bytes);
             var wrongIdentity = Registration(registrationType, "ClaudeProtectionFixture", path + ".different", "LocalSystem", "Automatic", hash, true);
@@ -152,5 +157,8 @@ internal static class ProtectionServiceInstallTests
     }
     private static string Hash(byte[] bytes) { using (var sha = SHA256.Create()) { var b = sha.ComputeHash(bytes); return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant(); } }
     private static bool BytesEqual(byte[] a, byte[] b) { if (a == null || b == null || a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }
+    private static void AssertOrder(List<string> actual, params string[] expected) { Assert(actual.Count == expected.Length && String.Join(",", actual.ToArray()) == String.Join(",", expected), "unexpected operation sequence: " + String.Join(",", actual.ToArray())); }
     private static void Assert(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
 }
+
+

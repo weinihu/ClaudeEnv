@@ -47,3 +47,15 @@ System.InvalidOperationException: Production API missing: ProtectionServiceInsta
 EXIT 1
 `
 
+## Operation-order review updates
+
+Added cross-boundary operation order assertions for new install, idempotent install, and restore. Added exact-name/path/account registration with mismatched digest to the install conflict matrix, requiring unchanged registration and image state with no mutations. Restore installed-image mismatch now specifically requires InvalidOperationException. The fixture also checks manifest field values and read-only properties. Build succeeded. The focused executable remains red at the first missing API:
+
+`	ext
+System.InvalidOperationException: Production API missing: ProtectionServiceInstallRequest
+   在 ProtectionServiceInstallTests.Run()
+   在 SalesTests.Run(String[] args)
+   在 SalesTests.Main(String[] args)
+EXIT 1
+`
+
