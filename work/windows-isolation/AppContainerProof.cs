@@ -175,6 +175,7 @@ internal static class AppContainerProof
                 Console.WriteLine("Interrupted-run recovery: " +
                     Quote(Path.GetFullPath(Assembly.GetExecutingAssembly().Location)) + " --recover " + Quote(recoveryFile));
                 AddLoopbackExemption(appContainerSid);
+                AssertLoopbackExemptionPresent(GetSidString(appContainerSid));
                 wfpSession = WfpSession.Open();
                 ApplyPolicy(wfpSession.Handle, Guid.NewGuid(), appContainerSid, tcpPort);
                 if (injectFailureAfterPolicy)
@@ -486,6 +487,15 @@ internal static class AppContainerProof
         foreach (var oldEntry in prior)
             if (!current.Exists(entry => String.Equals(entry.Sid, oldEntry.Sid, StringComparison.OrdinalIgnoreCase) && entry.Attributes == oldEntry.Attributes))
                 throw new InvalidOperationException("A pre-existing loopback exemption changed during the proof: " + oldEntry.Sid);
+    }
+
+    private static void AssertLoopbackExemptionPresent(string temporarySid)
+    {
+        var current = GetLoopbackExemptions();
+        var entry = current.Find(item => String.Equals(item.Sid, temporarySid, StringComparison.OrdinalIgnoreCase));
+        if (entry == null)
+            throw new InvalidOperationException("The temporary AppContainer SID was not added to the loopback exemption list.");
+        Console.WriteLine("Temporary loopback exemption is present with SID attributes " + entry.Attributes + ".");
     }
 
     private static void AssertProofOutcomes(string reportPath, TcpListener relayListener, Socket udpListener)
