@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Linq;
@@ -50,6 +51,8 @@ internal static class AppContainerProof
                 return RunPolicySelfTest();
             if (args.Length > 1 && args[0] == "--recover")
                 return RecoverInterruptedRun(args[1]);
+            if (args.Length > 1 && args[0] == "--verify-policy")
+                return VerifyInterruptedPolicy(args[1]);
             if (args.Length > 0 && args[0] == "--inside")
             {
                 RunInside(args);
@@ -143,7 +146,14 @@ internal static class AppContainerProof
         var deniedTcpListener = new TcpListener(IPAddress.Loopback, 0);
         var recoveryDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ClaudeEnv-Wfp-Proof");
         var recoveryFile = Path.Combine(recoveryDirectory, profileName + ".txt");
+        var expectedAppContainerSid = "";
         WfpSession wfpSession = null;
+        WindowsWfpPolicySession protectedPolicySession = null;
+        WindowsWfpPolicyIdentity protectedPolicyIdentity = null;
+        WindowsWfpPolicyCleanupException protectedPolicyCleanup = null;
+        var protectedPolicyMayExist = false;
+        var protectedPolicyCleanupConfirmed = true;
+        var appContainerProfileCleanupConfirmed = false;
         AnonymousPipeServerStream pipeToContainer = null;
         AnonymousPipeServerStream pipeFromContainer = null;
         Task pipeBridgeExchange = null;
@@ -154,7 +164,6 @@ internal static class AppContainerProof
 
         try
         {
-            Directory.CreateDirectory(testRoot);
             if (wfpEnabled)
             {
                 loopbackConfigMutex = AcquireLoopbackConfigMutex();
@@ -166,11 +175,17 @@ internal static class AppContainerProof
                 Console.WriteLine("Unrelated host direct IPv4 TCP before policy=connected.");
                 priorLoopback = GetLoopbackExemptions();
                 WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback);
+                expectedAppContainerSid = DeriveAppContainerSid(profileName);
+                WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback, "", expectedAppContainerSid);
             }
+            Directory.CreateDirectory(testRoot);
             CreateAppContainerProfile(profileName, out appContainerSid);
+            if (wfpEnabled && !String.Equals(GetSidString(appContainerSid), expectedAppContainerSid, StringComparison.Ordinal))
+                throw new InvalidOperationException("The created AppContainer SID does not match the SID committed to its recovery journal.");
             if (wfpEnabled) Console.WriteLine("WFP AppContainer privateNetworkClientServer capability=absent.");
             if (wfpEnabled && !skipLoopbackExemption)
-                WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback, GetSidString(appContainerSid));
+                WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback,
+                    GetSidString(appContainerSid), GetSidString(appContainerSid));
             GrantTestFolderAccess(testRoot, appContainerSid);
             pipeToContainer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
             pipeFromContainer = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
@@ -221,15 +236,42 @@ internal static class AppContainerProof
                     Quote(Path.GetFullPath(Assembly.GetExecutingAssembly().Location)) + " --recover " + Quote(recoveryFile));
                 if (!skipLoopbackExemption)
                 {
+                    WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback,
+                        GetSidString(appContainerSid), GetSidString(appContainerSid));
                     AddLoopbackExemption(appContainerSid);
                     AssertLoopbackExemptionPresent(GetSidString(appContainerSid));
                 }
                 else Console.WriteLine("Temporary AppContainer loopback exemption=not installed (experimental proof mode).");
-                wfpSession = WfpSession.Open();
-                ApplyPolicy(wfpSession.Handle, Guid.NewGuid(), appContainerSid,
-                    skipLoopbackExemption ? adapterPort : tcpPort);
+                if (skipLoopbackExemption)
+                {
+                    protectedPolicyIdentity = WindowsWfpPolicySession.Prepare(GetSidString(appContainerSid), adapterPort);
+                    WriteRecoveryPolicy(recoveryFile, protectedPolicyIdentity);
+                    protectedPolicyMayExist = true;
+                    protectedPolicyCleanupConfirmed = false;
+                    protectedPolicySession = WindowsWfpPolicySession.Create(protectedPolicyIdentity);
+                    try { protectedPolicySession.Install(); }
+                    catch (WindowsWfpPolicyCleanupException cleanupFailure)
+                    {
+                        protectedPolicyCleanup = cleanupFailure;
+                        throw;
+                    }
+                    catch
+                    {
+                        protectedPolicyMayExist = false;
+                        protectedPolicyCleanupConfirmed = true;
+                        throw;
+                    }
+                }
+                else
+                {
+                    wfpSession = WfpSession.Open();
+                    ApplyPolicy(wfpSession.Handle, Guid.NewGuid(), appContainerSid, tcpPort);
+                }
                 if (injectFailureAfterPolicy)
-                    throw new InvalidOperationException("Injected cleanup failure after dynamic filters and exemption were installed.");
+                {
+                    Console.WriteLine("CLAUDEENV_WFP_POLICY_ACTIVE_INJECTION=PASS");
+                    throw new InvalidOperationException("Injected cleanup failure after the WFP package blocks and exact adapter permit were installed.");
+                }
                 if (simulateInterruptionAfterPolicy)
                     ExitProcess(87);
             }
@@ -268,6 +310,17 @@ internal static class AppContainerProof
                 FindReport(File.ReadAllLines(Path.Combine(testRoot, "child.txt")), "AppContainer SID=") != sidText)
                 proofFailures.Add("Child process did not retain the temporary AppContainer SID.");
             var parentReport = File.ReadAllLines(Path.Combine(testRoot, "parent.txt"));
+            if (!String.IsNullOrWhiteSpace(sourceClaudePath))
+            {
+                var claudeVersion = FindReport(parentReport, "Claude Code version=");
+                if (!IsSuccessfulClaudeVersionReport(claudeVersion))
+                    proofFailures.Add("The byte-identical Claude Code CLI did not return a successful version inside its AppContainer: " + claudeVersion);
+                else
+                {
+                    Console.WriteLine("Claude CLI AppContainer version=" + claudeVersion);
+                    Console.WriteLine("CLAUDE_NATIVE_APPCONTAINER_VERSION=PASS");
+                }
+            }
             if (crossProcessLoopback && FindReport(parentReport, "Cross-process AppContainer loopback adapter=") != "connected")
                 proofFailures.Add("The requested cross-process AppContainer adapter loopback proof failed.");
             if (skipLoopbackExemption &&
@@ -301,6 +354,38 @@ internal static class AppContainerProof
             {
                 try { if (wfpSession != null) wfpSession.Dispose(); }
                 catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
+                try { if (protectedPolicySession != null) protectedPolicySession.Dispose(); }
+                catch (Exception exception)
+                {
+                    if (exception is WindowsWfpPolicyCleanupException)
+                        protectedPolicyCleanup = (WindowsWfpPolicyCleanupException)exception;
+                    else
+                        protectedPolicyMayExist = true;
+                    if (cleanupError == null) cleanupError = exception;
+                }
+                if (protectedPolicySession != null && protectedPolicyCleanup == null && cleanupError == null)
+                {
+                    protectedPolicyMayExist = false;
+                    protectedPolicyCleanupConfirmed = true;
+                }
+                if (protectedPolicyCleanup != null)
+                {
+                    try
+                    {
+                        protectedPolicyCleanup.RetryCleanup();
+                        if (Object.ReferenceEquals(cleanupError, protectedPolicyCleanup)) cleanupError = null;
+                        protectedPolicyCleanup = null;
+                        protectedPolicyMayExist = false;
+                        protectedPolicyCleanupConfirmed = true;
+                    }
+                    catch (Exception retryError)
+                    {
+                        protectedPolicyMayExist = true;
+                        if (cleanupError == null) cleanupError = retryError;
+                    }
+                }
+                else if (protectedPolicySession != null && cleanupError == null)
+                    protectedPolicyMayExist = false;
                 try
                 {
                     if (skipLoopbackExemption)
@@ -339,22 +424,31 @@ internal static class AppContainerProof
             {
                 if (appContainerSid != IntPtr.Zero)
                 {
+                    if (protectedPolicyMayExist)
+                        throw new InvalidOperationException("The installed WFP policy still requires recovery. Preserve the AppContainer profile.");
                     LocalFree(appContainerSid);
                     appContainerSid = IntPtr.Zero;
                     var deleteResult = DeleteAppContainerProfile(profileName);
                     if (deleteResult < 0) Marshal.ThrowExceptionForHR(deleteResult);
+                    appContainerProfileCleanupConfirmed = true;
                 }
             }
             catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
             try
             {
-                if (Directory.Exists(testRoot)) Directory.Delete(testRoot, true);
-                if (Directory.Exists(testRoot)) throw new IOException("The temporary AppContainer test directory remains after cleanup.");
+                if (!protectedPolicyMayExist && Directory.Exists(testRoot)) Directory.Delete(testRoot, true);
+                if (!protectedPolicyMayExist && Directory.Exists(testRoot))
+                    throw new IOException("The temporary AppContainer test directory remains after cleanup.");
             }
             catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
             if (cleanupError == null)
             {
-                if (wfpEnabled && File.Exists(recoveryFile)) File.Delete(recoveryFile);
+                if (wfpEnabled && protectedPolicyCleanupConfirmed)
+                {
+                    var policyRecoveryFile = RecoveryPolicyPath(recoveryFile);
+                    if (File.Exists(policyRecoveryFile)) File.Delete(policyRecoveryFile);
+                    if (File.Exists(recoveryFile)) File.Delete(recoveryFile);
+                }
                 if (createdRecoveryDirectory && Directory.Exists(recoveryDirectory) &&
                     Directory.GetFileSystemEntries(recoveryDirectory).Length == 0)
                     Directory.Delete(recoveryDirectory);
@@ -367,7 +461,15 @@ internal static class AppContainerProof
             }
             if (loopbackConfigMutex != null) loopbackConfigMutex.Dispose();
             if (wfpEnabled && skipLoopbackExemption && cleanupError == null)
+            {
                 Console.WriteLine("Experimental no-exemption cleanup=passed.");
+                if (protectedPolicyCleanupConfirmed && appContainerProfileCleanupConfirmed &&
+                    !Directory.Exists(testRoot) && !File.Exists(recoveryFile) &&
+                    !File.Exists(RecoveryPolicyPath(recoveryFile)))
+                    Console.WriteLine("CLAUDEENV_WFP_CLEANUP_PASS=persistent-policy,appcontainer-profile,fixture-directory,journals");
+                else
+                    throw new IOException("No-exemption WFP cleanup did not verify the policy, profile, fixture directory, and journals.");
+            }
             if (cleanupError != null) throw cleanupError;
         }
     }
@@ -386,6 +488,39 @@ internal static class AppContainerProof
             Marshal.SizeOf(typeof(SecurityCapabilities)) != 24 ||
             Marshal.SizeOf(typeof(JobObjectExtendedLimits)) != 144)
             throw new InvalidOperationException("The x64 native interop layouts do not match the WFP and Job Object definitions.");
+
+        var fixtureIdentity = WindowsWfpPolicySession.Prepare("S-1-15-2-100-200-300-400-500-600-700", 50101);
+        var serializedIdentity = SerializePolicyIdentity(fixtureIdentity);
+        var restoredIdentity = DeserializePolicyIdentity(serializedIdentity);
+        if (restoredIdentity.RunId != fixtureIdentity.RunId ||
+            restoredIdentity.ProviderKey != fixtureIdentity.ProviderKey ||
+            restoredIdentity.SublayerKey != fixtureIdentity.SublayerKey ||
+            restoredIdentity.AppContainerSid != fixtureIdentity.AppContainerSid ||
+            restoredIdentity.AdapterPort != fixtureIdentity.AdapterPort ||
+            restoredIdentity.DynamicPermitFilterKey != fixtureIdentity.DynamicPermitFilterKey ||
+            !restoredIdentity.PersistentFilterKeys.SequenceEqual(fixtureIdentity.PersistentFilterKeys))
+            throw new InvalidOperationException("The WFP recovery journal identity did not round-trip exactly.");
+        var tamperedIdentityRejected = false;
+        try
+        {
+            DeserializePolicyIdentity(serializedIdentity.Replace(fixtureIdentity.ProviderKey.ToString("D"), Guid.NewGuid().ToString("D")));
+        }
+        catch (InvalidDataException) { tamperedIdentityRejected = true; }
+        if (!tamperedIdentityRejected)
+            throw new InvalidOperationException("The WFP recovery journal accepted an identity with a mismatched provider key.");
+        var fixtureSid = "S-1-15-2-100-200-300-400-500-600-700";
+        ValidateRecoveryProfileBinding(fixtureSid, fixtureSid, fixtureSid, "");
+        ExpectRecoveryIdentityRejected(fixtureSid, fixtureSid, "S-1-15-2-101-200-300-400-500-600-700", "",
+            "The recovery identity binder accepted a different profile SID in the main record.");
+        ExpectRecoveryIdentityRejected(fixtureSid, "S-1-15-2-101-200-300-400-500-600-700", "S-1-15-2-101-200-300-400-500-600-700", "",
+            "The recovery identity binder accepted a policy sidecar from another profile.");
+        ExpectRecoveryIdentityRejected(fixtureSid, fixtureSid, "", "S-1-15-2-101-200-300-400-500-600-700",
+            "The recovery identity binder accepted a loopback exemption from another profile.");
+        if (!IsSuccessfulClaudeVersionReport("exit-0 2.1.341 (Claude Code)") ||
+            IsSuccessfulClaudeVersionReport("exit-1 2.1.341") ||
+            IsSuccessfulClaudeVersionReport("timeout") ||
+            IsSuccessfulClaudeVersionReport("Claude CLI not found on host"))
+            throw new InvalidOperationException("The in-container Claude version result classifier is invalid.");
 
         var plan = BuildPolicyPlan();
         if (FwpActionBlock != 0x00001001 || FwpActionPermit != 0x00001002 ||
@@ -462,34 +597,128 @@ internal static class AppContainerProof
         EnsureHostedWindowsRunner();
         EnsureAdministrator();
         var fullStatePath = Path.GetFullPath(statePath);
+        var recoveryMutex = AcquireLoopbackConfigMutex();
+        try { return RecoverInterruptedRunUnderMutex(fullStatePath); }
+        finally { recoveryMutex.ReleaseMutex(); recoveryMutex.Dispose(); }
+    }
+
+    private static int VerifyInterruptedPolicy(string policyPath)
+    {
+        EnsureHostedWindowsRunner();
+        EnsureAdministrator();
+        var verificationMutex = AcquireLoopbackConfigMutex();
+        try { return VerifyInterruptedPolicyUnderMutex(policyPath); }
+        finally { verificationMutex.ReleaseMutex(); verificationMutex.Dispose(); }
+    }
+
+    private static int VerifyInterruptedPolicyUnderMutex(string policyPath)
+    {
+        var fullPolicyPath = Path.GetFullPath(policyPath);
         var recoveryDirectory = Path.GetFullPath(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ClaudeEnv-Wfp-Proof"));
-        if (!String.Equals(Path.GetDirectoryName(fullStatePath), recoveryDirectory, StringComparison.OrdinalIgnoreCase))
+        var recoveryDirectoryEntry = new DirectoryInfo(recoveryDirectory);
+        var policyFileName = Path.GetFileName(fullPolicyPath);
+        if (!String.Equals(Path.GetDirectoryName(fullPolicyPath), recoveryDirectory, StringComparison.OrdinalIgnoreCase) ||
+            (recoveryDirectoryEntry.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            !policyFileName.StartsWith("ClaudeEnvProof-", StringComparison.Ordinal) ||
+            !policyFileName.EndsWith(".txt.policy", StringComparison.Ordinal))
+            throw new InvalidOperationException("Policy verification accepts only a WFP journal in the ClaudeEnv recovery directory.");
+
+        var statePath = fullPolicyPath.Substring(0, fullPolicyPath.Length - ".policy".Length);
+        var state = File.ReadAllLines(statePath);
+        if (state.Length < 4) throw new InvalidDataException("The main recovery record is incomplete.");
+        var profileName = Encoding.UTF8.GetString(Convert.FromBase64String(state[0]));
+        Guid profileId;
+        var expectedFileName = "ClaudeEnvProof-" +
+            (Guid.TryParseExact(profileName.StartsWith("ClaudeEnvProof-", StringComparison.Ordinal)
+                ? profileName.Substring("ClaudeEnvProof-".Length) : "", "N", out profileId)
+                ? profileId.ToString("N") : "") + ".txt.policy";
+        if (!String.Equals(policyFileName, expectedFileName, StringComparison.Ordinal))
+            throw new InvalidDataException("The WFP journal name does not match its AppContainer profile.");
+
+        var identity = DeserializePolicyIdentity(File.ReadAllText(fullPolicyPath, Encoding.UTF8));
+        var expectedSid = DeriveAppContainerSid(profileName);
+        ValidateRecoveryProfileBinding(expectedSid, state[3], identity.AppContainerSid, state[2]);
+        WindowsWfpPolicySession.VerifyPersistentState(identity);
+        Console.WriteLine("CLAUDEENV_WFP_PERSISTENT_POLICY_PRESENT=PASS");
+        return 0;
+    }
+
+    private static int RecoverInterruptedRunUnderMutex(string fullStatePath)
+    {
+        var recoveryDirectory = Path.GetFullPath(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ClaudeEnv-Wfp-Proof"));
+        var recoveryFileName = Path.GetFileName(fullStatePath);
+        var recoveryDirectoryEntry = new DirectoryInfo(recoveryDirectory);
+        if (!String.Equals(Path.GetDirectoryName(fullStatePath), recoveryDirectory, StringComparison.OrdinalIgnoreCase) ||
+            (recoveryDirectoryEntry.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            !recoveryFileName.StartsWith("ClaudeEnvProof-", StringComparison.Ordinal) ||
+            !recoveryFileName.EndsWith(".txt", StringComparison.Ordinal) ||
+            recoveryFileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             throw new InvalidOperationException("Recovery state must be inside the ClaudeEnv WFP proof recovery directory.");
-        var lines = File.ReadAllLines(fullStatePath);
+        var temporaryRecoveryFile = fullStatePath + ".tmp";
+        var recoverySourcePath = File.Exists(fullStatePath) ? fullStatePath : temporaryRecoveryFile;
+        if (!File.Exists(recoverySourcePath)) throw new FileNotFoundException("The main recovery journal is missing.", fullStatePath);
+        var discardTemporaryRecoveryFile = String.Equals(recoverySourcePath, fullStatePath, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(temporaryRecoveryFile);
+        var lines = File.ReadAllLines(recoverySourcePath);
         if (lines.Length < 3) throw new InvalidDataException("Recovery state is incomplete.");
         var profileName = Encoding.UTF8.GetString(Convert.FromBase64String(lines[0]));
         var testRoot = Encoding.UTF8.GetString(Convert.FromBase64String(lines[1]));
         Guid parsedProfileGuid;
-        if (!profileName.StartsWith("ClaudeEnvProof-", StringComparison.Ordinal) ||
-            !Guid.TryParseExact(profileName.Substring("ClaudeEnvProof-".Length), "N", out parsedProfileGuid))
+        var recoveryProfileFile = "ClaudeEnvProof-" + (Guid.TryParseExact(
+            profileName.StartsWith("ClaudeEnvProof-", StringComparison.Ordinal)
+                ? profileName.Substring("ClaudeEnvProof-".Length) : "", "N", out parsedProfileGuid)
+                ? parsedProfileGuid.ToString("N") : "") + ".txt";
+        Guid filenameProfileGuid;
+        var filenameProfile = recoveryFileName.Substring("ClaudeEnvProof-".Length,
+            recoveryFileName.Length - "ClaudeEnvProof-".Length - ".txt".Length);
+        if (!Guid.TryParseExact(filenameProfile, "N", out filenameProfileGuid) ||
+            !String.Equals(filenameProfile, parsedProfileGuid.ToString("N"), StringComparison.OrdinalIgnoreCase) ||
+            !String.Equals(recoveryFileName, recoveryProfileFile, StringComparison.Ordinal))
             throw new InvalidDataException("Recovery state has an invalid AppContainer profile name.");
         var expectedTestRoot = Path.GetFullPath(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), profileName));
         if (!String.Equals(Path.GetFullPath(testRoot), expectedTestRoot, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Recovery state has an invalid test directory.");
+        var derivedProfileSid = DeriveAppContainerSid(profileName);
         var prior = new List<LoopbackEntry>();
         var temporarySid = lines[2];
-        if (!String.IsNullOrEmpty(temporarySid))
+        var profileSid = "";
+        var priorExemptionOffset = 3;
+        if (lines.Length >= 4 && lines[3].StartsWith("S-1-15-2-", StringComparison.Ordinal) &&
+            lines[3].IndexOf('\t') < 0)
         {
-            var sid = new SecurityIdentifier(temporarySid);
-            if (!sid.Value.StartsWith("S-1-15-2-", StringComparison.Ordinal))
-                throw new InvalidDataException("Recovery state has an invalid AppContainer SID.");
+            profileSid = lines[3];
+            priorExemptionOffset = 4;
         }
-        for (var i = 3; i < lines.Length; i++)
+        else if (!String.IsNullOrEmpty(temporarySid)) profileSid = temporarySid;
+        var policyRecoveryFile = RecoveryPolicyPath(fullStatePath);
+        var temporaryPolicyRecoveryFile = policyRecoveryFile + ".tmp";
+        if (File.Exists(temporaryPolicyRecoveryFile) && File.Exists(policyRecoveryFile))
+            throw new InvalidDataException("Both the temporary and committed WFP journals exist. Preserve the profile and require explicit recovery review.");
+        if (File.Exists(temporaryPolicyRecoveryFile)) File.Delete(temporaryPolicyRecoveryFile);
+        WindowsWfpPolicyIdentity policyIdentity = null;
+        if (File.Exists(policyRecoveryFile))
+        {
+            policyIdentity = DeserializePolicyIdentity(File.ReadAllText(policyRecoveryFile, Encoding.UTF8));
+            if (!String.Equals(policyIdentity.AppContainerSid, derivedProfileSid, StringComparison.Ordinal))
+                throw new InvalidDataException("The WFP policy SID does not match the AppContainer profile recovery SID.");
+            if (!String.IsNullOrEmpty(temporarySid))
+                throw new InvalidDataException("The no-exemption WFP recovery record unexpectedly includes a loopback exemption SID.");
+        }
+        ValidateRecoveryProfileBinding(derivedProfileSid, profileSid, policyIdentity == null ? "" : policyIdentity.AppContainerSid, temporarySid);
+        for (var i = priorExemptionOffset; i < lines.Length; i++)
         {
             var fields = lines[i].Split('\t');
+            if (fields.Length != 2) throw new InvalidDataException("A prior loopback exemption record is malformed.");
             prior.Add(new LoopbackEntry { Sid = fields[0], Attributes = UInt32.Parse(fields[1]) });
+        }
+        if (discardTemporaryRecoveryFile) File.Delete(temporaryRecoveryFile);
+        if (policyIdentity != null)
+        {
+            WindowsWfpPolicySession.RemovePersistentState(policyIdentity);
+            if (File.Exists(policyRecoveryFile)) File.Delete(policyRecoveryFile);
         }
         if (!String.IsNullOrEmpty(temporarySid))
         {
@@ -501,22 +730,133 @@ internal static class AppContainerProof
             Marshal.ThrowExceptionForHR(deleteResult);
         if (Directory.Exists(testRoot)) Directory.Delete(testRoot, true);
         if (File.Exists(fullStatePath)) File.Delete(fullStatePath);
+        if (File.Exists(temporaryRecoveryFile)) File.Delete(temporaryRecoveryFile);
         if (String.Equals(Path.GetDirectoryName(fullStatePath), recoveryDirectory, StringComparison.OrdinalIgnoreCase) &&
             Directory.Exists(recoveryDirectory) && Directory.GetFileSystemEntries(recoveryDirectory).Length == 0)
             Directory.Delete(recoveryDirectory);
-        Console.WriteLine("Recovered loopback exemptions and removed the temporary AppContainer proof state.");
+        if (Directory.Exists(testRoot) || File.Exists(policyRecoveryFile) || File.Exists(fullStatePath) || File.Exists(temporaryRecoveryFile))
+            throw new IOException("Recovery left the AppContainer fixture or WFP journal on disk.");
+        Console.WriteLine("CLAUDEENV_WFP_RECOVERY_CLEANUP_PASS=persistent-policy,appcontainer-profile,fixture-directory,journals");
         return 0;
     }
 
-    private static void WriteRecoveryState(string path, string profileName, string testRoot, List<LoopbackEntry> exemptions, string temporarySid = "")
+    private static void WriteRecoveryState(string path, string profileName, string testRoot, List<LoopbackEntry> exemptions,
+        string temporarySid = "", string appContainerSid = "")
     {
         var lines = new List<string> {
             Convert.ToBase64String(Encoding.UTF8.GetBytes(profileName)),
             Convert.ToBase64String(Encoding.UTF8.GetBytes(testRoot)),
             temporarySid
         };
+        if (!String.IsNullOrEmpty(appContainerSid)) lines.Add(appContainerSid);
         foreach (var entry in exemptions) lines.Add(entry.Sid + "\t" + entry.Attributes);
-        File.WriteAllLines(path, lines.ToArray(), Encoding.UTF8);
+        WriteAtomicRecoveryFile(path, String.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine, Encoding.UTF8);
+    }
+
+    private static void WriteAtomicRecoveryFile(string path, string contents, Encoding encoding)
+    {
+        var temporaryPath = path + ".tmp";
+        try
+        {
+            var bytes = encoding.GetBytes(contents);
+            using (var journal = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None,
+                4096, FileOptions.WriteThrough))
+            {
+                journal.Write(bytes, 0, bytes.Length);
+                journal.Flush(true);
+            }
+            if (File.Exists(path)) File.Replace(temporaryPath, path, null);
+            else File.Move(temporaryPath, path);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+
+    private static string RecoveryPolicyPath(string recoveryFile)
+    {
+        return recoveryFile + ".policy";
+    }
+
+    private static void WriteRecoveryPolicy(string recoveryFile, WindowsWfpPolicyIdentity identity)
+    {
+        var journalPath = RecoveryPolicyPath(recoveryFile);
+        var temporaryPath = journalPath + ".tmp";
+        var contents = SerializePolicyIdentity(identity);
+        try
+        {
+            var bytes = new UTF8Encoding(false).GetBytes(contents);
+            using (var journal = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                4096, FileOptions.WriteThrough))
+            {
+                journal.Write(bytes, 0, bytes.Length);
+                journal.Flush(true);
+            }
+            File.Move(temporaryPath, journalPath);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+
+    private static string SerializePolicyIdentity(WindowsWfpPolicyIdentity identity)
+    {
+        WindowsWfpPolicySession.ValidateRecoveryIdentity(identity);
+        var lines = new List<string> {
+            identity.RunId.ToString("D"),
+            identity.ProviderKey.ToString("D"),
+            identity.SublayerKey.ToString("D"),
+            identity.AppContainerSid,
+            identity.AdapterPort.ToString(CultureInfo.InvariantCulture),
+            identity.DynamicPermitFilterKey.ToString("D")
+        };
+        lines.AddRange(identity.PersistentFilterKeys.Select(key => key.ToString("D")));
+        return String.Join("\n", lines.ToArray());
+    }
+
+    private static void ValidateRecoveryProfileBinding(string derivedProfileSid, string mainRecordSid,
+        string policySid, string exemptionSid)
+    {
+        var derived = new SecurityIdentifier(derivedProfileSid).Value;
+        foreach (var sidText in new[] { mainRecordSid, policySid, exemptionSid })
+        {
+            if (String.IsNullOrEmpty(sidText)) continue;
+            var recorded = new SecurityIdentifier(sidText).Value;
+            if (!recorded.StartsWith("S-1-15-2-", StringComparison.Ordinal) ||
+                !String.Equals(recorded, derived, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("A recorded package SID does not match the SID derived from the recovery profile name.");
+        }
+    }
+
+    private static void ExpectRecoveryIdentityRejected(string derivedProfileSid, string mainRecordSid,
+        string policySid, string exemptionSid, string message)
+    {
+        var rejected = false;
+        try { ValidateRecoveryProfileBinding(derivedProfileSid, mainRecordSid, policySid, exemptionSid); }
+        catch (InvalidDataException) { rejected = true; }
+        if (!rejected) throw new InvalidOperationException(message);
+    }
+
+    private static WindowsWfpPolicyIdentity DeserializePolicyIdentity(string contents)
+    {
+        var lines = contents.TrimEnd('\r', '\n').Split('\n');
+        if (lines.Length != 10) throw new InvalidDataException("WFP policy recovery identity is incomplete.");
+        int adapterPort;
+        var identity = new WindowsWfpPolicyIdentity {
+            RunId = Guid.Parse(lines[0]),
+            ProviderKey = Guid.Parse(lines[1]),
+            SublayerKey = Guid.Parse(lines[2]),
+            AppContainerSid = lines[3],
+            AdapterPort = Int32.TryParse(lines[4], NumberStyles.None, CultureInfo.InvariantCulture, out adapterPort)
+                ? adapterPort : 0,
+            DynamicPermitFilterKey = Guid.Parse(lines[5]),
+            PersistentFilterKeys = lines.Skip(6).Select(Guid.Parse).ToArray()
+        };
+        try { WindowsWfpPolicySession.ValidateRecoveryIdentity(identity); }
+        catch (ArgumentException error) { throw new InvalidDataException("WFP policy recovery identity failed validation.", error); }
+        return identity;
     }
 
     private static List<LoopbackEntry> GetLoopbackExemptions()
@@ -595,13 +935,13 @@ internal static class AppContainerProof
 
     private static Mutex AcquireLoopbackConfigMutex()
     {
-        var mutex = new Mutex(false, @"Global\ClaudeEnv-AppContainerLoopbackProof");
+        var mutex = new Mutex(false, @"Global\ClaudeEnv-WfpRecoveryOwner");
         try
         {
             try
             {
                 if (!mutex.WaitOne(TimeSpan.FromSeconds(30)))
-                    throw new TimeoutException("Another ClaudeEnv WFP proof is still changing loopback exemptions.");
+                    throw new TimeoutException("Another ClaudeEnv WFP proof or recovery action is still active.");
             }
             catch (AbandonedMutexException)
             {
@@ -1298,17 +1638,31 @@ internal static class AppContainerProof
             var start = new ProcessStartInfo(claudePath, "--version");
             start.UseShellExecute = false;
             start.RedirectStandardOutput = true;
-            start.RedirectStandardError = true;
+            start.RedirectStandardError = false;
             start.CreateNoWindow = true;
             using (var process = Process.Start(start))
             {
                 if (process == null) return "process creation failed";
-                if (!process.WaitForExit(10000)) { process.Kill(); return "timeout"; }
-                var output = (process.StandardOutput.ReadToEnd() + " " + process.StandardError.ReadToEnd()).Trim();
+                var outputTask = process.StandardOutput.ReadToEndAsync();
+                if (!process.WaitForExit(10000))
+                {
+                    try { process.Kill(); }
+                    catch { }
+                    try { process.WaitForExit(5000); }
+                    catch { }
+                    return "timeout";
+                }
+                var output = outputTask.GetAwaiter().GetResult().Trim();
                 return "exit-" + process.ExitCode + " " + (output.Length > 160 ? output.Substring(0, 160) : output);
             }
         }
         catch (Exception exception) { return exception.GetType().Name + ": " + exception.Message; }
+    }
+
+    private static bool IsSuccessfulClaudeVersionReport(string report)
+    {
+        return !String.IsNullOrWhiteSpace(report) && report.StartsWith("exit-0 ", StringComparison.Ordinal) &&
+            report.Length > "exit-0 ".Length;
     }
 
     private static int StartInAppContainer(string executablePath, string arguments, string workingDirectory,
@@ -1422,6 +1776,21 @@ internal static class AppContainerProof
         var result = CreateAppContainerProfile(name, "Temporary ClaudeEnv proof", "Temporary test profile",
             IntPtr.Zero, 0, out sid);
         if (result < 0) Marshal.ThrowExceptionForHR(result);
+    }
+
+    private static string DeriveAppContainerSid(string profileName)
+    {
+        IntPtr sid = IntPtr.Zero;
+        var result = DeriveAppContainerSidFromAppContainerName(profileName, out sid);
+        if (result < 0) Marshal.ThrowExceptionForHR(result);
+        try
+        {
+            var derivedSid = GetSidString(sid);
+            if (!derivedSid.StartsWith("S-1-15-2-", StringComparison.Ordinal))
+                throw new InvalidDataException("The derived profile SID is not an AppContainer package SID.");
+            return derivedSid;
+        }
+        finally { FreeSid(sid); }
     }
 
     private static void GrantTestFolderAccess(string path, IntPtr sid)
@@ -1677,6 +2046,9 @@ internal static class AppContainerProof
     [DllImport("userenv.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
     private static extern int DeleteAppContainerProfile(string appContainerName);
 
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    private static extern int DeriveAppContainerSidFromAppContainerName(string appContainerName, out IntPtr appContainerSid);
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool InitializeProcThreadAttributeList(IntPtr attributeList, int attributeCount,
         int flags, ref IntPtr size);
@@ -1737,6 +2109,9 @@ internal static class AppContainerProof
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr stringSid);
+
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr FreeSid(IntPtr sid);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);

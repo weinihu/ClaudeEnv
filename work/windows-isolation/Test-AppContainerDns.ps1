@@ -5,6 +5,10 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ProjectRoot,
 
+    [string]$ClaudePath,
+
+    [string]$ClaudeVersion,
+
     [switch]$Wfp,
 
     [switch]$NoLoopbackExemption
@@ -47,6 +51,9 @@ function Add-StepSummary {
 }
 
 try {
+    if (![String]::IsNullOrWhiteSpace($ClaudePath) -and [String]::IsNullOrWhiteSpace($ClaudeVersion)) {
+        throw 'A Claude version must be supplied when an executable path is provided.'
+    }
     if ($NoLoopbackExemption -and !$Wfp) {
         throw 'The no-loopback-exemption probe requires --wfp mode.'
     }
@@ -71,6 +78,9 @@ try {
     $traceStarted = $true
 
     $proofArguments = @('--run', (Resolve-Path -LiteralPath $ProjectRoot).Path)
+    if (![String]::IsNullOrWhiteSpace($ClaudePath)) {
+        $proofArguments += (Resolve-Path -LiteralPath $ClaudePath).Path
+    }
     if ($Wfp) {
         $proofArguments += '--wfp'
     }
@@ -80,6 +90,18 @@ try {
 
     $proofOutput = @(& (Resolve-Path -LiteralPath $ProofPath).Path @proofArguments 2>&1 | ForEach-Object { $_.ToString() })
     $proofExitCode = $LASTEXITCODE
+
+    if (![String]::IsNullOrWhiteSpace($ClaudePath)) {
+        $claudeMarkerCount = @($proofOutput | Where-Object { $_ -ceq 'CLAUDE_NATIVE_APPCONTAINER_VERSION=PASS' }).Count
+        $claudeVersionLine = @($proofOutput | Where-Object { $_ -like 'Claude CLI AppContainer version=exit-0 *' })
+        $expectedVersionPattern = '^Claude CLI AppContainer version=exit-0 ' + [regex]::Escape($ClaudeVersion) + '(\s|$)'
+        if ($claudeMarkerCount -ne 1 -or $claudeVersionLine.Count -ne 1 -or
+            $claudeVersionLine[0] -notmatch $expectedVersionPattern) {
+            $claudeFailure = "The in-AppContainer Claude CLI version did not match pinned version '$ClaudeVersion'. Report=[$($claudeVersionLine -join ' | ')]."
+            if ($failure) { $failure = "$failure $claudeFailure" }
+            else { $failure = $claudeFailure }
+        }
+    }
 
     $queryName = Get-ReportValue -OutputLines $proofOutput -Name 'System DNS query name'
     if ($queryName -notmatch '^[a-f0-9]{32}\.example\.com$') {
@@ -93,8 +115,12 @@ try {
     }
 
     if ($proofExitCode -ne 0) {
-        $failure = "The AppContainer network proof exited with code $proofExitCode."
+        $proofFailure = "The AppContainer network proof exited with code $proofExitCode."
+        if ($failure) { $failure = "$failure $proofFailure" }
+        else { $failure = $proofFailure }
     }
+
+    if ($failure) { throw $failure }
 
     & "$env:WINDIR\System32\logman.exe" stop $sessionName -ets | Out-Null
     $stopExitCode = $LASTEXITCODE
@@ -236,7 +262,9 @@ try {
     $etwOutput += "Windows DNS Client ETW matched the AppContainer PID $clientProcessId, paired every query type, and lost no events. Completion statuses: $($completedStatuses -join ',')."
 }
 catch {
-    $failure = $_.Exception.Message
+    $caughtFailure = $_.Exception.Message
+    if ($failure) { $failure = "$failure $caughtFailure" }
+    else { $failure = $caughtFailure }
 }
 finally {
     if ($traceStarted) {

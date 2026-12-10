@@ -51,9 +51,20 @@ jobs:
             Stop-WfpStage "Runner identity $($identity.Name) does not have an Administrator token."
           }
           Write-WfpStage "Running with elevated Windows identity $($identity.Name)."
+          $claudeCodeVersion = '2.1.341'
+          & npm.cmd install --global --no-audit --no-fund "@anthropic-ai/claude-code@$claudeCodeVersion"
+          if ($LASTEXITCODE -ne 0) { Stop-WfpStage "Could not install pinned Claude Code CLI $claudeCodeVersion. npm exit code $LASTEXITCODE." }
+          $globalNodeModules = (& npm.cmd root --global).Trim()
+          $claudePath = Join-Path $globalNodeModules '@anthropic-ai\claude-code\bin\claude.exe'
+          if (!(Test-Path -LiteralPath $claudePath)) { Stop-WfpStage "Pinned Claude Code executable was not found at $claudePath." }
+          $installedClaudeVersion = (& $claudePath --version 2>&1 | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $installedClaudeVersion -notmatch "^$([regex]::Escape($claudeCodeVersion))(\s|$)") {
+            Stop-WfpStage "Pinned Claude Code CLI version check failed. Expected $claudeCodeVersion, got '$installedClaudeVersion'."
+          }
+          Write-WfpStage "Installed byte-identical Claude Code CLI $installedClaudeVersion for the AppContainer launch proof."
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $proof = Join-Path $env:RUNNER_TEMP 'AppContainerProof.exe'
-          & $csc /nologo /warnaserror /target:exe "/out:$proof" work\windows-isolation\AppContainerProof.cs
+          & $csc /nologo /warnaserror /target:exe "/out:$proof" work\windows-isolation\AppContainerProof.cs work\sales\WindowsWfpPolicySession.cs
           if ($LASTEXITCODE -ne 0) { Stop-WfpStage "Could not compile AppContainerProof. csc exit code $LASTEXITCODE." }
           Write-WfpStage 'Compiled the WFP proof harness with warnings treated as errors.'
           & $proof --self-test
@@ -62,42 +73,69 @@ jobs:
           $recoveryDirectory = Join-Path $env:ProgramData 'ClaudeEnv-Wfp-Proof'
           $before = @()
           if (Test-Path $recoveryDirectory) { $before = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
-          & $proof --run (Get-Location).Path --wfp --inject-failure-after-policy
+          $injectedOutput = @(& $proof --run (Get-Location).Path --wfp-no-loopback-exemption --inject-failure-after-policy 2>&1 | ForEach-Object { $_.ToString() })
           $injectedExit = $LASTEXITCODE
-          if ($injectedExit -ne 2) { Stop-WfpStage "Injected exception returned unexpected exit code $injectedExit." }
+          if ($injectedExit -ne 2 -or @($injectedOutput | Where-Object { $_ -ceq 'CLAUDEENV_WFP_POLICY_ACTIVE_INJECTION=PASS' }).Count -ne 1) {
+            Stop-WfpStage "The post-policy failure injection was not reached. Exit=$injectedExit. Output=[$($injectedOutput -join ' | ')]."
+          }
+          if (@($injectedOutput | Where-Object { $_ -ceq 'CLAUDEENV_WFP_CLEANUP_PASS=persistent-policy,appcontainer-profile,fixture-directory,journals' }).Count -ne 1) {
+            Stop-WfpStage "The injected failure did not verify policy, AppContainer profile, fixture directory, and journal cleanup. Output=[$($injectedOutput -join ' | ')]."
+          }
+          $injectedFixturePath = @($injectedOutput | ForEach-Object {
+            if ($_ -match '^Test directory: (?<path>.+)$') { $Matches.path }
+          } | Select-Object -First 1)
+          if ($injectedFixturePath.Count -ne 1 -or (Test-Path -LiteralPath $injectedFixturePath[0])) {
+            Stop-WfpStage "The injected failure left its AppContainer fixture directory. Path=[$($injectedFixturePath -join ',')]."
+          }
           $after = @()
           if (Test-Path $recoveryDirectory) { $after = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
           if (Compare-Object $before $after) { Stop-WfpStage "Injected-exception cleanup changed recovery state. Before=[$($before -join ',')], after=[$($after -join ',')]." }
           Write-WfpStage 'Injected-exception cleanup restored the recovery directory.'
-          $interruptionOutput = & $proof --run (Get-Location).Path --wfp --simulate-interruption-after-policy 2>&1
+          $interruptionOutput = & $proof --run (Get-Location).Path --wfp-no-loopback-exemption --simulate-interruption-after-policy 2>&1
           $interruptedExit = $LASTEXITCODE
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Simulated interruption output. $($interruptionOutput -join ' | ')"
           if ($interruptedExit -ne 87) { Stop-WfpStage "Simulated hard interruption returned unexpected exit code $interruptedExit. Harness output=[$($interruptionOutput -join ' | ')]." }
+          $interruptedFixturePath = @($interruptionOutput | ForEach-Object {
+            if ($_ -match '^Test directory: (?<path>.+)$') { $Matches.path }
+          } | Select-Object -First 1)
           $afterInterruption = @()
           if (Test-Path $recoveryDirectory) { $afterInterruption = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
           $recoveryChanges = @(Compare-Object -ReferenceObject ([string[]]$before) -DifferenceObject ([string[]]$afterInterruption))
           $createdRecoveryState = @($recoveryChanges | Where-Object { $_.SideIndicator -eq '=>' } | Select-Object -ExpandProperty InputObject)
           $removedRecoveryState = @($recoveryChanges | Where-Object { $_.SideIndicator -eq '<=' } | Select-Object -ExpandProperty InputObject)
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Recovery state after simulated interruption. Before=[$($before -join ',')], after=[$($afterInterruption -join ',')], added=[$($createdRecoveryState -join ',')], removed=[$($removedRecoveryState -join ',')]"
-          if ($createdRecoveryState.Count -ne 1 -or $removedRecoveryState.Count -ne 0) {
+          $createdMainRecoveryState = @($createdRecoveryState | Where-Object { $_ -notmatch '\.policy$' })
+          $createdPolicyRecoveryState = @($createdRecoveryState | Where-Object { $_ -match '\.policy$' })
+          if ($createdMainRecoveryState.Count -ne 1 -or $createdPolicyRecoveryState.Count -ne 1 -or $removedRecoveryState.Count -ne 0) {
             Stop-WfpStage "Interrupted run left unexpected recovery state. Added=[$($createdRecoveryState -join ',')], removed=[$($removedRecoveryState -join ',')]. Before=[$($before -join ',')], after=[$($afterInterruption -join ',')]."
           }
-          Write-WfpStage "Simulated interruption left recovery record $($createdRecoveryState[0])."
-          & $proof --recover (Join-Path $recoveryDirectory $createdRecoveryState[0])
-          if ($LASTEXITCODE -ne 0) { Stop-WfpStage "One-click recovery failed with exit code $LASTEXITCODE." }
+          Write-WfpStage "Simulated interruption left recovery record $($createdMainRecoveryState[0]) and WFP identity $($createdPolicyRecoveryState[0])."
+          $policyVerifyOutput = @(& $proof --verify-policy (Join-Path $recoveryDirectory $createdPolicyRecoveryState[0]) 2>&1 | ForEach-Object { $_.ToString() })
+          $policyVerifyExit = $LASTEXITCODE
+          if ($policyVerifyExit -ne 0 -or @($policyVerifyOutput | Where-Object { $_ -ceq 'CLAUDEENV_WFP_PERSISTENT_POLICY_PRESENT=PASS' }).Count -ne 1) {
+            Stop-WfpStage "The persistent WFP provider, sublayer, and package filters were not present after owner termination. Exit=$policyVerifyExit. Output=[$($policyVerifyOutput -join ' | ')]."
+          }
+          $recoveryOutput = @(& $proof --recover (Join-Path $recoveryDirectory $createdMainRecoveryState[0]) 2>&1 | ForEach-Object { $_.ToString() })
+          $recoveryExit = $LASTEXITCODE
+          if ($recoveryExit -ne 0 -or @($recoveryOutput | Where-Object { $_ -ceq 'CLAUDEENV_WFP_RECOVERY_CLEANUP_PASS=persistent-policy,appcontainer-profile,fixture-directory,journals' }).Count -ne 1) {
+            Stop-WfpStage "One-click recovery did not confirm complete WFP and AppContainer cleanup. Exit=$recoveryExit. Output=[$($recoveryOutput -join ' | ')]."
+          }
+          if ($interruptedFixturePath.Count -ne 1 -or (Test-Path -LiteralPath $interruptedFixturePath[0])) {
+            Stop-WfpStage "Interrupted-run recovery left its AppContainer fixture directory. Path=[$($interruptedFixturePath -join ',')]."
+          }
           $afterRecovery = @()
           if (Test-Path $recoveryDirectory) { $afterRecovery = @(Get-ChildItem $recoveryDirectory -File | Select-Object -ExpandProperty Name | Sort-Object) }
           if (Compare-Object $before $afterRecovery) { Stop-WfpStage "Interrupted-run recovery did not restore the recovery directory. Before=[$($before -join ',')], after=[$($afterRecovery -join ',')]." }
           Write-WfpStage 'One-click recovery restored the recovery directory after abrupt process termination.'
           try {
-            & .\work\windows-isolation\Test-AppContainerDns.ps1 -ProofPath $proof -ProjectRoot (Get-Location).Path -Wfp
+            & .\work\windows-isolation\Test-AppContainerDns.ps1 -ProofPath $proof -ProjectRoot (Get-Location).Path -ClaudePath $claudePath -ClaudeVersion $claudeCodeVersion -Wfp
           } catch {
             Stop-WfpStage "Elevated AppContainer WFP behavior or DNS Client trace proof failed. $($_.Exception.Message)"
           }
           if ($LASTEXITCODE -ne 0) { Stop-WfpStage "Elevated AppContainer WFP behavior proof exited with code $LASTEXITCODE." }
           Write-WfpStage 'Elevated WFP behavior, DNS Client trace, and cleanup proof passed.'
           try {
-            $noExemptionOutput = @(& .\work\windows-isolation\Test-AppContainerDns.ps1 -ProofPath $proof -ProjectRoot (Get-Location).Path -Wfp -NoLoopbackExemption 2>&1 | ForEach-Object { $_.ToString() })
+            $noExemptionOutput = @(& .\work\windows-isolation\Test-AppContainerDns.ps1 -ProofPath $proof -ProjectRoot (Get-Location).Path -ClaudePath $claudePath -ClaudeVersion $claudeCodeVersion -Wfp -NoLoopbackExemption 2>&1 | ForEach-Object { $_.ToString() })
           } catch {
             Stop-WfpStage "The no-exemption WFP/DNS proof failed. $($_.Exception.Message)"
           }

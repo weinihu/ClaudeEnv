@@ -77,7 +77,7 @@ Review the diff for unbounded allocation, malformed length handling, credentials
 - Modify: `work/sales/Test-WindowsSource.ps1`
 
 **Interfaces:**
-- `WindowsWfpPolicySession.Prepare(string appContainerSid, int adapterPort)` creates the run-scoped provider, sublayer, filter, AppContainer SID, and port identifiers before the service writes its recovery journal. `Start(WindowsWfpPolicyIdentity identity)` installs the policy only after the journal is durable.
+- `WindowsWfpPolicySession.Prepare(string appContainerSid, int adapterPort)` creates the run-scoped provider, sublayer, filter, AppContainer SID, and port identifiers before the service writes its recovery journal. The service retains `WindowsWfpPolicySession.Create(identity)` before calling `Install()` so failure cleanup can still access it.
 - The policy session exposes its provider, sublayer, filter, run, AppContainer SID, and adapter-port identifiers for the service recovery journal.
 - Cleanup closes the broker Job Object first, closes the dynamic permit second, then removes only this run's persistent filters, ACL entries, profile, and recovery state.
 

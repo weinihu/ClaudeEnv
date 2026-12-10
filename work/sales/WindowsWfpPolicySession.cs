@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -64,27 +65,29 @@ internal sealed class WindowsWfpPolicySession : IDisposable
         return CreateIdentity(filters[0].PackageSid, adapterPort, runId, filters);
     }
 
-    internal static WindowsWfpPolicySession Start(WindowsWfpPolicyIdentity identity)
+    internal static WindowsWfpPolicySession Create(WindowsWfpPolicyIdentity identity)
     {
         ValidateIdentity(identity);
-        var filters = BuildFilterPlan(identity.AppContainerSid, identity.AdapterPort, identity.RunId);
-        var session = new WindowsWfpPolicySession(identity.AppContainerSid, identity.AdapterPort, identity);
+        return new WindowsWfpPolicySession(identity.AppContainerSid, identity.AdapterPort, identity);
+    }
 
+    internal void Install()
+    {
+        var filters = BuildFilterPlan(Identity.AppContainerSid, Identity.AdapterPort, Identity.RunId);
         try
         {
-            session.InstallPersistentBlocks(filters.Where(filter => filter.Persistent).ToArray());
-            session.InstallDynamicPermit(filters.Single(filter => filter.Permit));
-            return session;
+            InstallPersistentBlocks(filters.Where(filter => filter.Persistent).ToArray());
+            InstallDynamicPermit(filters.Single(filter => filter.Permit));
         }
         catch (Exception startError)
         {
-            try { session.Dispose(); }
+            try { Dispose(); }
             catch (Exception cleanupError)
             {
                 var nestedCleanup = cleanupError as WindowsWfpPolicyCleanupException;
                 var retryCleanup = nestedCleanup == null
-                    ? (Action)(() => session.Dispose())
-                    : WindowsWfpPolicyCleanupException.CombineRetry(nestedCleanup.RetryCleanup, () => session.Dispose());
+                    ? (Action)(() => Dispose())
+                    : WindowsWfpPolicyCleanupException.CombineRetry(nestedCleanup.RetryCleanup, () => Dispose());
                 throw new WindowsWfpPolicyCleanupException(
                     "WFP policy startup and rollback both failed. Retry cleanup before removing the recovery journal.",
                     new AggregateException(startError, cleanupError),
@@ -213,6 +216,61 @@ internal sealed class WindowsWfpPolicySession : IDisposable
                 retryClose);
         }
         if (removalError != null) throw removalError;
+    }
+
+    internal static void ValidateRecoveryIdentity(WindowsWfpPolicyIdentity identity)
+    {
+        ValidateIdentity(identity);
+    }
+
+    internal static void VerifyPersistentState(WindowsWfpPolicyIdentity identity)
+    {
+        ValidateIdentity(identity);
+        using (var engine = WfpSession.Open(Guid.NewGuid(), false, "ClaudeEnv recovery verifier", "Verify persistent WFP policy"))
+        {
+            var providerKey = identity.ProviderKey;
+            IntPtr providerPointer;
+            var providerResult = FwpmProviderGetByKey0(engine.Handle, ref providerKey, out providerPointer);
+            ThrowWfpError(providerResult, "FwpmProviderGetByKey0");
+            try
+            {
+                var provider = (FwpmProvider0)Marshal.PtrToStructure(providerPointer, typeof(FwpmProvider0));
+                if (!ProviderIsOwned(provider, identity.ProviderKey))
+                    throw new InvalidDataException("The persistent WFP provider ownership marker is invalid.");
+            }
+            finally { FwpmFreeMemory0(ref providerPointer); }
+
+            var sublayerKey = identity.SublayerKey;
+            IntPtr sublayerPointer;
+            var sublayerResult = FwpmSubLayerGetByKey0(engine.Handle, ref sublayerKey, out sublayerPointer);
+            ThrowWfpError(sublayerResult, "FwpmSubLayerGetByKey0");
+            try
+            {
+                var sublayer = (FwpmSubLayer0)Marshal.PtrToStructure(sublayerPointer, typeof(FwpmSubLayer0));
+                if (sublayer.SublayerKey != identity.SublayerKey || sublayer.ProviderKey == IntPtr.Zero ||
+                    (Guid)Marshal.PtrToStructure(sublayer.ProviderKey, typeof(Guid)) != identity.ProviderKey)
+                    throw new InvalidDataException("The persistent WFP sublayer ownership is invalid.");
+            }
+            finally { FwpmFreeMemory0(ref sublayerPointer); }
+
+            foreach (var filterKey in identity.PersistentFilterKeys)
+            {
+                var lookupKey = filterKey;
+                IntPtr filterPointer;
+                var filterResult = FwpmFilterGetByKey0(engine.Handle, ref lookupKey, out filterPointer);
+                ThrowWfpError(filterResult, "FwpmFilterGetByKey0");
+                try
+                {
+                    var filter = (FwpmFilter0)Marshal.PtrToStructure(filterPointer, typeof(FwpmFilter0));
+                    if (filter.FilterKey != lookupKey || (filter.Flags & PersistentObjectFlag) == 0 ||
+                        filter.ProviderKey == IntPtr.Zero ||
+                        (Guid)Marshal.PtrToStructure(filter.ProviderKey, typeof(Guid)) != identity.ProviderKey ||
+                        filter.SublayerKey != identity.SublayerKey)
+                        throw new InvalidDataException("A persistent WFP filter does not belong to the recovery identity.");
+                }
+                finally { FwpmFreeMemory0(ref filterPointer); }
+            }
+        }
     }
 
     private static WindowsWfpFilterSpec CreateBlockSpec(Guid runId, Guid providerKey, Guid sublayerKey,
@@ -618,7 +676,16 @@ internal sealed class WindowsWfpPolicySession : IDisposable
             catch (Exception error) { if (failure == null) failure = error; }
         }
 
-        if (failure != null) throw failure;
+        if (failure != null)
+        {
+            var nestedCleanup = failure as WindowsWfpPolicyCleanupException;
+            var retryCleanup = nestedCleanup == null
+                ? (Action)(() => Dispose())
+                : WindowsWfpPolicyCleanupException.CombineRetry(nestedCleanup.RetryCleanup, () => Dispose());
+            throw new WindowsWfpPolicyCleanupException(
+                "WFP policy cleanup is incomplete. Retry cleanup before deleting the recovery journal or AppContainer profile.",
+                failure, retryCleanup);
+        }
         disposed = true;
     }
 
