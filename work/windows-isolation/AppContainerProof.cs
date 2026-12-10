@@ -193,20 +193,23 @@ internal static class AppContainerProof
 
             PrintReport(Path.Combine(testRoot, "parent.txt"));
             PrintReport(Path.Combine(testRoot, "child.txt"));
+            var proofFailures = new List<string>();
             if (FindReport(File.ReadAllLines(Path.Combine(testRoot, "parent.txt")), "AppContainer SID=") != sidText ||
                 FindReport(File.ReadAllLines(Path.Combine(testRoot, "child.txt")), "AppContainer SID=") != sidText)
-                throw new InvalidOperationException("Child process did not retain the temporary AppContainer SID.");
+                proofFailures.Add("Child process did not retain the temporary AppContainer SID.");
             if (wfpEnabled)
             {
-                AssertProofOutcomes(Path.Combine(testRoot, "parent.txt"), tcpListener, udpListener);
+                proofFailures.AddRange(AssertProofOutcomes(Path.Combine(testRoot, "parent.txt"), tcpListener, udpListener));
                 if (TryTcpConnect("127.0.0.1", deniedTcpPort) != "connected")
-                    throw new InvalidOperationException("WFP proof changed unrelated host loopback access.");
-                Console.WriteLine("Unrelated host direct loopback TCP before and after policy=connected (pass).");
+                    proofFailures.Add("WFP proof changed unrelated host loopback access.");
+                else Console.WriteLine("Unrelated host direct loopback TCP before and after policy=connected (pass).");
                 var directNetworkAfter = TryTcpConnect("1.1.1.1", 443);
-                if (directNetworkAfter != "connected") throw new InvalidOperationException("WFP proof changed unrelated host direct networking: " + directNetworkAfter);
-                Console.WriteLine("Unrelated host direct IPv4 TCP after policy=connected (pass).");
+                if (directNetworkAfter != "connected") proofFailures.Add("WFP proof changed unrelated host direct networking: " + directNetworkAfter);
+                else Console.WriteLine("Unrelated host direct IPv4 TCP after policy=connected (pass).");
             }
             Console.WriteLine("Restricted process exit code: " + exitCode);
+            if (proofFailures.Count > 0)
+                throw new InvalidOperationException("WFP proof failed: " + String.Join("; ", proofFailures.ToArray()));
             return 0;
         }
         finally
@@ -498,37 +501,42 @@ internal static class AppContainerProof
         Console.WriteLine("Temporary loopback exemption is present with SID attributes " + entry.Attributes + ".");
     }
 
-    private static void AssertProofOutcomes(string reportPath, TcpListener relayListener, Socket udpListener)
+    private static List<string> AssertProofOutcomes(string reportPath, TcpListener relayListener, Socket udpListener)
     {
+        var failures = new List<string>();
         var report = File.ReadAllLines(reportPath);
         var relay = FindReport(report, "Loopback TCP relay=");
         var otherTcp = FindReport(report, "Other loopback TCP=");
-        if (relay != "connected") throw new InvalidOperationException("WFP proof failed: exact relay TCP permit was not observed (" + relay + ").");
+        if (relay != "connected") failures.Add("Exact relay TCP permit was not observed (" + relay + ").");
+        else Console.WriteLine("Exact relay TCP=pass.");
         if (otherTcp != "SocketException" && otherTcp != "timeout")
-            throw new InvalidOperationException("WFP proof failed: second loopback TCP result was not a blocked connection (" + otherTcp + ").");
-        if (!relayListener.Pending()) throw new InvalidOperationException("WFP proof failed: relay listener did not observe the allowed connection.");
+            failures.Add("Second loopback TCP result was not a blocked connection (" + otherTcp + ").");
+        else Console.WriteLine("Second loopback TCP=blocked (" + otherTcp + ").");
+        if (!relayListener.Pending()) failures.Add("Relay listener did not observe the allowed connection.");
         foreach (var key in new[] { "Direct IPv4 TCP=", "Direct IPv6 TCP=", "Direct UDP DNS=", "System DNS lookup=" })
         {
             var value = FindReport(report, key);
             if (value == "connected" || value.StartsWith("resolved-", StringComparison.Ordinal) ||
                 value.StartsWith("received-", StringComparison.Ordinal) ||
                 (key == "System DNS lookup=" && value.IndexOf("HostNotFound", StringComparison.OrdinalIgnoreCase) >= 0))
-                throw new InvalidOperationException("WFP proof failed: " + key + value);
-            Console.WriteLine(key + "blocked (" + value + ").");
+                failures.Add(key + "unexpectedly succeeded or received a DNS response (" + value + ").");
+            else Console.WriteLine(key + "blocked without a response (" + value + ").");
         }
         var packet = new byte[16];
         EndPoint sender = new IPEndPoint(IPAddress.Any, 0);
         try
         {
             var count = udpListener.ReceiveFrom(packet, ref sender);
-            throw new InvalidOperationException("WFP proof failed: loopback UDP listener received " + count + " bytes.");
+            failures.Add("Loopback UDP listener received " + count + " bytes.");
         }
         catch (SocketException exception)
         {
             if (exception.SocketErrorCode != SocketError.TimedOut) throw;
             Console.WriteLine("Loopback UDP listener received no datagram (pass).");
         }
-        Console.WriteLine("WFP observations: exact relay TCP=pass; second loopback TCP=blocked (" + otherTcp + "); loopback UDP=blocked.");
+        if (failures.Count == 0)
+            Console.WriteLine("WFP observations: exact relay TCP, direct egress blocking, and loopback isolation passed.");
+        return failures;
     }
 
     private static string FindReport(string[] report, string prefix)
