@@ -293,6 +293,12 @@ internal static class AppContainerProof
             !plan.Find(item => item.Permit).IsHardAction ||
             plan.FindAll(item => !item.Permit && item.IsHardAction).Count != 2)
             throw new InvalidOperationException("The deterministic WFP filter plan is invalid.");
+        if (IsBlockedProbeResult("Direct IPv4 TCP=", "missing") ||
+            IsBlockedProbeResult("System DNS lookup=", "socket-HostNotFound") ||
+            !IsBlockedProbeResult("Direct IPv4 TCP=", "SocketException") ||
+            !IsBlockedProbeResult("System DNS lookup=", "socket-TimedOut") ||
+            IsBlockedProbeResult("System DNS lookup=", "resolved-1"))
+            throw new InvalidOperationException("The WFP probe result classifier does not fail closed on missing or answered DNS observations.");
         var loopbackCondition = V4AddressCondition(RemoteAddressCondition, RelayLoopbackAddressHostOrder, UInt32.MaxValue);
         try
         {
@@ -516,9 +522,7 @@ internal static class AppContainerProof
         foreach (var key in new[] { "Direct IPv4 TCP=", "Direct IPv6 TCP=", "Direct UDP DNS=", "System DNS lookup=" })
         {
             var value = FindReport(report, key);
-            if (value == "connected" || value.StartsWith("resolved-", StringComparison.Ordinal) ||
-                value.StartsWith("received-", StringComparison.Ordinal) ||
-                (key == "System DNS lookup=" && value.IndexOf("HostNotFound", StringComparison.OrdinalIgnoreCase) >= 0))
+            if (!IsBlockedProbeResult(key, value))
                 failures.Add(key + "unexpectedly succeeded or received a DNS response (" + value + ").");
             else Console.WriteLine(key + "blocked without a response (" + value + ").");
         }
@@ -537,6 +541,22 @@ internal static class AppContainerProof
         if (failures.Count == 0)
             Console.WriteLine("WFP observations: exact relay TCP, direct egress blocking, and loopback isolation passed.");
         return failures;
+    }
+
+    private static bool IsBlockedProbeResult(string key, string value)
+    {
+        if (String.IsNullOrEmpty(value) || value == "missing") return false;
+        if (key == "System DNS lookup=")
+        {
+            return value == "socket-TimedOut" || value == "socket-NetworkUnreachable" ||
+                value == "socket-HostUnreachable" || value == "socket-AccessDenied" ||
+                value == "socket-ConnectionRefused" || value == "socket-TryAgain";
+        }
+
+        return value == "SocketException" || value == "timeout" ||
+            value == "socket-TimedOut" || value == "socket-NetworkUnreachable" ||
+            value == "socket-HostUnreachable" || value == "socket-AccessDenied" ||
+            value == "socket-ConnectionRefused";
     }
 
     private static string FindReport(string[] report, string prefix)
