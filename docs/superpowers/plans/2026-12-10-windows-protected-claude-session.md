@@ -156,18 +156,18 @@ Review UAC handling, LocalSystem service rights, named-pipe ACLs, caller token a
 - Modify: `work/sales/build.ps1`
 
 **Interfaces:**
-- `ProtectedHttpConnectAdapter.Run(int listenPort, Stream brokerInput, Stream brokerOutput, CancellationToken stop)` binds only `127.0.0.1`, accepts HTTP CONNECT, and assigns one monotonically increasing stream ID per client connection.
+- `ProtectedHttpConnectAdapter.Run(int listenPort, Func<ProtectedConnectRequest, Stream, CancellationToken, Task> openTunnel, CancellationToken stop)` binds only `127.0.0.1`, accepts HTTP CONNECT, and passes validated requests plus the client stream to the tunnel callback.
 - `AdapterTunnelProtocol` encodes a four-byte little-endian frame length followed by a one-byte type, eight-byte little-endian stream ID, and payload. The total frame is limited to 65,536 bytes, including the nine-byte type/id header. At most 64 streams may be active. Each stream sends one bounded frame at a time, with the adapter enforcing a 4 MiB aggregate queue budget.
 - `Open` carries a strict UTF-8 authority up to 4,096 bytes. `Opened` carries a two-byte big-endian HTTP status. `Data` carries opaque bytes. `Close` uses `0x01` to close the sender's write direction. `Error` carries a strict UTF-8 message up to 1,024 bytes. Stream IDs are nonzero, strictly increasing, and never reused within a session.
 - `ProtectionBroker` opens one local relay connection per adapter stream, sends an HTTP CONNECT to the configured Mihomo loopback proxy, and multiplexes tunnel bytes to the adapter.
 
 - [x] **Step 1: Add protocol framing and concurrency tests**
 
-Write the `SalesTests` mode before implementation and confirm compilation fails because the adapter protocol types are missing. Then test truncated and oversized frames, invalid UTF-8, wrong-endpoint, unknown and duplicate stream IDs, out-of-order Open/Opened/Data/Close frames, the 64-stream cap, concurrent writes, bidirectional half-close, the maximum frame size, and refusal of data after an unsuccessful `Opened` status. The frame decoder validates the length before allocating payload storage. The codec tests passed on Windows with the repository's pinned .NET Framework compiler. Stalled reads, queue-budget enforcement, cancellation, and relay failures remain in Steps 2–4.
+Write the `SalesTests` mode before implementation and confirm compilation fails because the adapter protocol types are missing. Then test truncated and oversized frames, invalid UTF-8, wrong-endpoint, unknown and duplicate stream IDs, out-of-order Open/Opened/Data/Close frames, the 64-stream cap, concurrent writes, bidirectional half-close, the maximum frame size, and refusal of data after an unsuccessful `Opened` status. The frame decoder validates the length before allocating payload storage. The codec tests passed on Windows with the repository's pinned .NET Framework compiler. Queue-budget enforcement, broker forwarding, and relay failures remain in Steps 3–4.
 
-- [ ] **Step 2: Implement the loopback-only CONNECT listener**
+- [x] **Step 2: Implement the loopback-only CONNECT listener**
 
-Bind exclusively to `127.0.0.1` on the service-authorized port. Reject non-CONNECT methods, malformed authorities, unsupported ports, duplicate requests, and excess headers. Do not resolve destination hostnames in the adapter. Never expose the adapter listener outside loopback.
+`ProtectedHttpConnectAdapter.Run` binds exclusively to `127.0.0.1`, admits at most 64 clients, reads at most 16 KiB of CONNECT headers, preserves any tunnel bytes read past the header terminator, and invokes a tunnel callback only after request validation. The parser accepts bracketed IPv6 authority syntax, limits connections to HTTPS port 443, rejects duplicate or mismatched Host headers, request-body framing, proxy credentials, malformed methods, folded headers, and excessive header counts, and never resolves destination names. Parser and listener tests cover loopback binding, CONNECT handoff, payload preservation, 405 rejection, the 64-client cap, cancellation cleanup, canceled saturation responses, and propagation of callback I/O failures. Broker frame coordination remains in Step 3.
 
 - [ ] **Step 3: Implement broker-to-relay stream forwarding**
 

@@ -54,6 +54,16 @@ internal static class SalesTests
             TestAdapterTunnelProtocol();
             return;
         }
+        if (args.Length == 1 && args[0] == "--protected-connect-parser")
+        {
+            TestProtectedConnectParser();
+            return;
+        }
+        if (args.Length == 1 && args[0] == "--protected-connect-listener")
+        {
+            TestProtectedConnectListener();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--windows-registry-proxy-environment")
         {
             TestWindowsRegistryProxyEnvironment();
@@ -325,6 +335,252 @@ internal static class SalesTests
         catch (InvalidDataException) { brokerOpenRejected = true; }
         Check(brokerOpenRejected, "broker endpoint cannot initiate an adapter tunnel stream");
         Console.WriteLine("ADAPTER_TUNNEL_PROTOCOL=PASS");
+    }
+
+    private static void TestProtectedConnectParser()
+    {
+        var requestHeader = Encoding.ASCII.GetBytes(
+            "CONNECT api.anthropic.com:443 HTTP/1.1\r\n" +
+            "Host: api.anthropic.com:443\r\n" +
+            "Proxy-Connection: keep-alive\r\n\r\n");
+        var firstTunnelBytes = new byte[] { 0x16, 0x03, 0x01, 0x00 };
+        var request = ProtectedHttpConnectAdapter.ParseConnectRequest(requestHeader.Concat(firstTunnelBytes).ToArray());
+        Check(request.Authority == "api.anthropic.com:443", "CONNECT parser preserves the authority form");
+        Check(request.InitialTunnelData.SequenceEqual(firstTunnelBytes), "CONNECT parser preserves bytes following the request headers");
+
+        var ipv6 = ProtectedHttpConnectAdapter.ParseConnectRequest(Encoding.ASCII.GetBytes(
+            "CONNECT [2606:4700::1111]:443 HTTP/1.1\r\nHost: [2606:4700::1111]:443\r\n\r\n"));
+        Check(ipv6.Authority == "[2606:4700::1111]:443", "CONNECT parser accepts bracketed IPv6 authority syntax");
+
+        ExpectConnectParserFailure("GET api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n", 405,
+            "CONNECT parser rejects non-CONNECT methods");
+        ExpectConnectParserFailure("CONNECT api.anthropic.com:8443 HTTP/1.1\r\nHost: api.anthropic.com:8443\r\n\r\n", 400,
+            "CONNECT parser rejects unsupported ports");
+        ExpectConnectParserFailure("CONNECT user@api.anthropic.com:443 HTTP/1.1\r\nHost: user@api.anthropic.com:443\r\n\r\n", 400,
+            "CONNECT parser rejects credentials in the authority");
+        ExpectConnectParserFailure("CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: other.example:443\r\n\r\n", 400,
+            "CONNECT parser rejects a mismatched Host header");
+        ExpectConnectParserFailure("CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n" +
+            "Host: api.anthropic.com:443\r\n\r\n", 400,
+            "CONNECT parser rejects duplicate Host headers");
+        ExpectConnectParserFailure("CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n" +
+            "Proxy-Authorization: Basic Zm9vOmJhcg==\r\n\r\n", 400,
+            "CONNECT parser rejects proxy credentials from Claude");
+        ExpectConnectParserFailure("CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n" +
+            "Content-Length: 1\r\n\r\n", 400,
+            "CONNECT parser rejects request bodies");
+        ExpectConnectParserFailure("CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n" +
+            "Transfer-Encoding: chunked\r\n\r\n", 400,
+            "CONNECT parser rejects transfer encoding");
+        ExpectConnectParserFailure("CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n",
+            "CONNECT parser rejects an incomplete header terminator");
+
+        var oversizedHeader = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n" +
+            "X-Padding: " + new string('a', ProtectedHttpConnectAdapter.MaximumHeaderBytes) + "\r\n\r\n";
+        ExpectConnectParserFailure(oversizedHeader, 431, "CONNECT parser rejects headers above the configured byte limit");
+
+        var boundListener = ProtectedHttpConnectAdapter.BindLoopback(0);
+        try
+        {
+            var endpoint = (IPEndPoint)boundListener.LocalEndpoint;
+            Check(endpoint.Address.Equals(IPAddress.Loopback) && boundListener.ExclusiveAddressUse,
+                "protected HTTP CONNECT listener binds exclusively to IPv4 loopback");
+        }
+        finally { boundListener.Stop(); }
+        Console.WriteLine("PROTECTED_CONNECT_PARSER=PASS");
+    }
+
+    private static void TestProtectedConnectListener()
+    {
+        using (var cancelled = new CancellationTokenSource())
+        using (var busyResponse = new MemoryStream())
+        {
+            cancelled.Cancel();
+            ProtectedHttpConnectAdapter.WriteBusyResponse(busyResponse, cancelled.Token).GetAwaiter().GetResult();
+            Check(busyResponse.Length == 0,
+                "loopback adapter treats a busy response canceled during shutdown as normal cleanup");
+        }
+
+        var reserved = ProtectedHttpConnectAdapter.BindLoopback(0);
+        var port = ((IPEndPoint)reserved.LocalEndpoint).Port;
+        reserved.Stop();
+
+        using (var stop = new CancellationTokenSource())
+        {
+            var handlerRequest = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var adapter = ProtectedHttpConnectAdapter.Run(port, async (request, stream, token) => {
+                var tunnelBytes = new byte[3];
+                var copied = Math.Min(request.InitialTunnelData.Length, tunnelBytes.Length);
+                Buffer.BlockCopy(request.InitialTunnelData, 0, tunnelBytes, 0, copied);
+                var offset = copied;
+                while (offset < tunnelBytes.Length)
+                {
+                    var read = await stream.ReadAsync(tunnelBytes, offset, tunnelBytes.Length - offset, token).ConfigureAwait(false);
+                    if (read == 0) throw new EndOfStreamException("The fixture tunnel ended before its initial bytes arrived.");
+                    offset += read;
+                }
+                handlerRequest.TrySetResult(request.Authority + "|" + BitConverter.ToString(tunnelBytes));
+                var response = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n");
+                await stream.WriteAsync(response, 0, response.Length, token).ConfigureAwait(false);
+                var acknowledgement = new byte[1];
+                await stream.ReadAsync(acknowledgement, 0, acknowledgement.Length, token).ConfigureAwait(false);
+            }, stop.Token);
+
+            using (var client = new TcpClient(AddressFamily.InterNetwork))
+            {
+                client.Connect(IPAddress.Loopback, port);
+                using (var stream = client.GetStream())
+                {
+                    var request = Encoding.ASCII.GetBytes(
+                        "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n");
+                    var complete = request.Concat(new byte[] { 0x16, 0x03, 0x01 }).ToArray();
+                    WriteStreamBytes(stream, complete);
+                    Check(ReadConnectStatus(stream) == 200, "loopback adapter hands a valid CONNECT request to its tunnel handler");
+                    stream.WriteByte(0x5a);
+                    Check(handlerRequest.Task.Wait(5000) && handlerRequest.Task.Result == "api.anthropic.com:443|16-03-01",
+                        "loopback adapter preserves initial tunnel bytes after the CONNECT headers");
+                }
+            }
+
+            using (var client = new TcpClient(AddressFamily.InterNetwork))
+            {
+                client.Connect(IPAddress.Loopback, port);
+                using (var stream = client.GetStream())
+                {
+                    var request = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n");
+                    stream.Write(request, 0, request.Length);
+                    Check(ReadConnectStatus(stream) == 405, "loopback adapter rejects non-CONNECT methods before tunnel setup");
+                }
+            }
+
+            var pendingClient = new TcpClient(AddressFamily.InterNetwork);
+            pendingClient.Connect(IPAddress.Loopback, port);
+            var pendingStream = pendingClient.GetStream();
+            pendingStream.ReadTimeout = 3000;
+            var partialRequest = Encoding.ASCII.GetBytes("CONNECT api.anthropic.com:443 HTTP/1.1\r\n");
+            pendingStream.Write(partialRequest, 0, partialRequest.Length);
+            stop.Cancel();
+            Check(adapter.Wait(5000), "loopback adapter stops its listener and client tasks on cancellation");
+            var pendingReadRejected = false;
+            try { pendingReadRejected = pendingStream.ReadByte() < 0; }
+            catch (IOException) { pendingReadRejected = true; }
+            finally { pendingClient.Dispose(); }
+            Check(pendingReadRejected, "loopback adapter closes clients with incomplete request headers on cancellation");
+        }
+        TestProtectedConnectCallbackFailure();
+        TestProtectedConnectConnectionLimit();
+        Console.WriteLine("PROTECTED_CONNECT_LISTENER=PASS");
+    }
+
+    private static void TestProtectedConnectCallbackFailure()
+    {
+        using (var stop = new CancellationTokenSource())
+        {
+            var reserved = ProtectedHttpConnectAdapter.BindLoopback(0);
+            var port = ((IPEndPoint)reserved.LocalEndpoint).Port;
+            reserved.Stop();
+            var callbackReached = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var adapter = ProtectedHttpConnectAdapter.Run(port, (request, stream, token) => {
+                callbackReached.TrySetResult(true);
+                throw new IOException("fixture tunnel failure");
+            }, stop.Token);
+
+            using (var client = new TcpClient(AddressFamily.InterNetwork))
+            {
+                client.Connect(IPAddress.Loopback, port);
+                var request = Encoding.ASCII.GetBytes(
+                    "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n");
+                WriteStreamBytes(client.GetStream(), request);
+                Check(callbackReached.Task.Wait(5000), "loopback adapter invokes the tunnel callback for a valid request");
+
+                var stoppedForCallbackFailure = false;
+                try { stoppedForCallbackFailure = adapter.Wait(5000); }
+                catch (AggregateException) { stoppedForCallbackFailure = true; }
+                finally
+                {
+                    if (!stoppedForCallbackFailure)
+                    {
+                        stop.Cancel();
+                        try { adapter.Wait(5000); }
+                        catch (AggregateException) { }
+                    }
+                }
+                Check(stoppedForCallbackFailure && adapter.IsFaulted,
+                    "loopback adapter propagates tunnel I/O failures to its session owner");
+            }
+        }
+        Console.WriteLine("PROTECTED_CONNECT_CALLBACK_FAILURE=PASS");
+    }
+
+    private static void TestProtectedConnectConnectionLimit()
+    {
+        using (var stop = new CancellationTokenSource())
+        {
+            var reserved = ProtectedHttpConnectAdapter.BindLoopback(0);
+            var port = ((IPEndPoint)reserved.LocalEndpoint).Port;
+            reserved.Stop();
+            var handlersReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var enteredHandlers = 0;
+            var adapter = ProtectedHttpConnectAdapter.Run(port, async (request, stream, token) => {
+                if (Interlocked.Increment(ref enteredHandlers) == ProtectedHttpConnectAdapter.MaximumConcurrentConnections)
+                    handlersReady.TrySetResult(true);
+                await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
+            }, stop.Token);
+            var clients = new List<TcpClient>();
+            try
+            {
+                for (var index = 0; index < ProtectedHttpConnectAdapter.MaximumConcurrentConnections; index++)
+                {
+                    var client = new TcpClient(AddressFamily.InterNetwork);
+                    clients.Add(client);
+                    client.Connect(IPAddress.Loopback, port);
+                    var request = Encoding.ASCII.GetBytes(
+                        "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n");
+                    WriteStreamBytes(client.GetStream(), request);
+                }
+
+                Check(handlersReady.Task.Wait(5000), "loopback adapter admits its configured maximum concurrent clients");
+                using (var overflow = new TcpClient(AddressFamily.InterNetwork))
+                {
+                    overflow.Connect(IPAddress.Loopback, port);
+                    var request = Encoding.ASCII.GetBytes(
+                        "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n");
+                    WriteStreamBytes(overflow.GetStream(), request);
+                    Check(ReadConnectStatus(overflow.GetStream()) == 503,
+                        "loopback adapter rejects clients above its configured concurrency limit");
+                }
+            }
+            finally
+            {
+                stop.Cancel();
+                foreach (var client in clients) client.Dispose();
+                try { adapter.Wait(5000); }
+                catch (AggregateException) { }
+            }
+        }
+        Console.WriteLine("PROTECTED_CONNECT_CONNECTION_LIMIT=PASS");
+    }
+
+    private static void WriteStreamBytes(Stream stream, byte[] bytes)
+    {
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Flush();
+    }
+
+    private static void ExpectConnectParserFailure(string request, int expectedStatus, string check)
+    {
+        var rejected = false;
+        try { ProtectedHttpConnectAdapter.ParseConnectRequest(Encoding.ASCII.GetBytes(request)); }
+        catch (ProtectedConnectRequestException error) { rejected = error.StatusCode == expectedStatus; }
+        Check(rejected, check);
+    }
+
+    private static void ExpectConnectParserFailure(string request, string check)
+    {
+        var rejected = false;
+        try { ProtectedHttpConnectAdapter.ParseConnectRequest(Encoding.ASCII.GetBytes(request)); }
+        catch (ProtectedConnectRequestException) { rejected = true; }
+        Check(rejected, check);
     }
 
     private static bool SameFrame(AdapterTunnelFrame expected, AdapterTunnelFrame actual)
