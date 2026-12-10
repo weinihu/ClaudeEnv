@@ -54,6 +54,8 @@ try {
     $sources = @("$root\LicenseClient.cs", "$root\ClaudeProxyEnvironment.cs", "$root\ClashVergeLauncher.cs", "$root\CommercialRouting.cs", "$root\SalesWindow.cs", "$root\GuardedSession.cs",
         "$root\PrivateMihomoRuntime.cs", "$root\ManagedProcessJob.cs", "$root\ManagedClaudeSession.cs", "$root\ClaudeCodeLauncher.cs",
         "$root\DesktopTheme.cs", "$root\StaticProxyCheck.cs", "$root\ClaudeCleanup.cs", "$root\RunActivityView.cs", "$root\ProtectedHostProtocol.cs", "$root\AdapterTunnelProtocol.cs", "$root\ProtectedHttpConnectAdapter.cs", "$root\WindowsWfpPolicySession.cs",
+        "$root\ProtectionPipeServer.cs", "$root\ProtectionPipePeerIdentity.cs", "$root\ProtectionPipeAuthenticator.cs",
+        "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs",
         "$lib\Mihomo.cs", "$lib\ProxyChain.cs", "$lib\SecureDnsProxy.cs", "$lib\BrowserSettings.cs")
     & $compiler @shared /target:winexe "/out:$Output" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Client compilation failed.' }
