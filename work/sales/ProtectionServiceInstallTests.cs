@@ -166,5 +166,3 @@ internal static class ProtectionServiceInstallTests
     private static void AssertOrder(List<string> actual, params string[] expected) { Assert(actual.Count == expected.Length && String.Join(",", actual.ToArray()) == String.Join(",", expected), "unexpected operation sequence: " + String.Join(",", actual.ToArray())); }
     private static void Assert(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
 }
-
-
