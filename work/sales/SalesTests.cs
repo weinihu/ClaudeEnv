@@ -44,6 +44,16 @@ internal static class SalesTests
     private static void Run(string[] args)
     {
         if (ManagedClaudeSessionTests.RunFixture(args)) return;
+        if (args.Length == 1 && args[0] == ProtectionControlTests.Mode)
+        {
+            ProtectionControlTests.Run();
+            return;
+        }
+        if (args.Length == 2 && args[0] == ProtectionControlTests.ClientMode)
+        {
+            ProtectionControlTests.RunPipeClient(args[1]);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--protected-host-protocol")
         {
             TestProtectedHostProtocol();
