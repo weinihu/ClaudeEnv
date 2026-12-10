@@ -19,7 +19,7 @@ The harness does not add firewall rules, enable loopback exemptions, change syst
 | Direct IPv4 TCP to `1.1.1.1:443` | Blocked with `SocketException` |
 | Direct IPv6 TCP to `2606:4700:4700::1111:443` | Blocked with `SocketException` |
 | Direct UDP DNS to `1.1.1.1:53` | Blocked with `SocketException` |
-| System DNS lookup | Blocked with `SocketException` |
+| System DNS API lookup | Returned `HostNotFound`; the result alone does not show whether a request reached a resolver |
 | TCP connection to local HTTP relay fixture | Timed out |
 | UDP datagram to local harness listener | Sent one byte |
 | Read current project `.gitignore` without changing its ACL | Denied with `UnauthorizedAccessException` |
@@ -30,7 +30,7 @@ The harness does not add firewall rules, enable loopback exemptions, change syst
 
 The Claude Code launch result changes the initial interpretation. The original WinGet install path denied access, while a byte-for-byte copy with an explicit per-test-folder ACL launched and returned its version. A dedicated project folder with an explicit ACL also supported read/write. Application and project storage can therefore be granted to the container identity by path. A customer installation must create a protected executable copy or grant access to the actual app, then grant access to the selected project and Claude profile. This can affect auto-updates and needs customer scenario testing. The current user's `.claude` directory was absent, so its normal configuration and authentication access was not exercised.
 
-The loopback and UDP results still fail the network isolation gate. AppContainer blocked direct external IPv4/IPv6 TCP, external UDP DNS, and system DNS, but it could send UDP to loopback and could not connect to the loopback TCP relay fixture. These single-run socket probes are not packet captures.
+The loopback and UDP results still fail the network isolation gate. AppContainer blocked direct external IPv4/IPv6 TCP and raw UDP DNS, but it could send UDP to loopback and could not connect to the loopback TCP relay fixture. A later local DNS Client ETW trace matched a unique AppContainer query and process ID, showed `IsNetworkQuery=0`, and recorded completion statuses `ERROR_INVALID_PARAMETER` and `ERROR_ACCESS_DENIED`. That local trace indicates the Windows DNS Client rejected the lookup before its network query path. The WFP-hosted proof must reproduce this trace with the package-scoped filters before it counts as DNS acceptance.
 
 ## Decision
 

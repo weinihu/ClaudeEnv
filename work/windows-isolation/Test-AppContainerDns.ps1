@@ -9,9 +9,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$dnsChannel = 'Microsoft-Windows-DNS-Client/Operational'
-$restoreDnsChannel = $false
-$originalDnsChannelEnabled = $null
+$sessionName = 'ClaudeEnvDnsTrace-' + [Guid]::NewGuid().ToString('N')
+$traceDirectory = if ($Wfp -and $env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$tracePath = Join-Path $traceDirectory ($sessionName + '.etl')
+$xmlPath = Join-Path $traceDirectory ($sessionName + '.xml')
+$summaryPath = Join-Path $traceDirectory ($sessionName + '.summary.txt')
+$traceStarted = $false
 $failure = $null
 
 function Get-ReportValue {
@@ -51,26 +54,14 @@ try {
             throw 'DNS trace capture requires the elevated hosted Windows runner.'
         }
 
-        $channelState = & "$env:WINDIR\System32\wevtutil.exe" gl $dnsChannel
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not read the original DNS Client log state. Exit code $LASTEXITCODE."
-        }
-        $enabledLine = $channelState | Select-String -Pattern '^enabled:\s*(true|false)\s*$' | Select-Object -First 1
-        if (!$enabledLine) {
-            throw 'The DNS Client log state did not include an enabled value.'
-        }
-        $wasEnabled = $enabledLine.Matches[0].Groups[1].Value -eq 'true'
-        $originalDnsChannelEnabled = $wasEnabled
-        if (!$wasEnabled) {
-            $restoreDnsChannel = $true
-            & "$env:WINDIR\System32\wevtutil.exe" sl $dnsChannel /e:true
-            if ($LASTEXITCODE -ne 0) {
-                throw "Could not enable the DNS Client trace channel. Exit code $LASTEXITCODE."
-            }
-        }
     }
 
-    $traceStart = Get-Date
+    & "$env:WINDIR\System32\logman.exe" start $sessionName -p Microsoft-Windows-DNS-Client 0x8000000040000000 5 -ets -o $tracePath | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not start the temporary Windows DNS Client ETW session. Exit code $LASTEXITCODE."
+    }
+    $traceStarted = $true
+
     $proofArguments = @('--run', (Resolve-Path -LiteralPath $ProjectRoot).Path)
     if ($Wfp) {
         $proofArguments += '--wfp'
@@ -91,68 +82,156 @@ try {
         throw "The AppContainer report omitted a valid process ID. Observed value: '$clientProcessIdText'."
     }
 
-    if ($Wfp) {
-        $traceEvents = @(
-            Get-WinEvent -FilterHashtable @{ LogName = $dnsChannel; StartTime = $traceStart } -ErrorAction SilentlyContinue |
-                Where-Object {
-                    $eventXml = $_.ToXml()
-                    $eventXml.IndexOf($queryName, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-                        ($_.Message -and $_.Message.IndexOf($queryName, [StringComparison]::OrdinalIgnoreCase) -ge 0)
-                }
-        )
-        if ($traceEvents.Count -eq 0) {
-            throw "The DNS Client trace did not contain the unique AppContainer query $queryName."
-        }
-
-        Add-StepSummary "Windows DNS Client recorded $($traceEvents.Count) event(s) for the uncached AppContainer query ``$queryName`` from reported process $clientProcessId."
-        foreach ($eventRecord in $traceEvents) {
-            $eventMessage = [string]$eventRecord.Message
-            $reportedProcessId = $eventMessage -match ('(?i)client PID\s+' + [regex]::Escape([string]$clientProcessId) + '(?:\D|$)')
-            $resolverResponse = $eventRecord.Id -eq 1016
-            $httpsDnsRequest = $eventRecord.Id -eq 8043
-            Add-StepSummary "- Event ID $($eventRecord.Id), version $($eventRecord.Version), process ID matched=$reportedProcessId, resolver response event=$resolverResponse, DNS-over-HTTPS request=$httpsDnsRequest"
-        }
-        Write-Output "Windows DNS Client trace matched $($traceEvents.Count) event(s) for $queryName from reported process $clientProcessId."
-    }
-
     if ($proofExitCode -ne 0) {
         $failure = "The AppContainer network proof exited with code $proofExitCode."
     }
+
+    & "$env:WINDIR\System32\logman.exe" stop $sessionName -ets | Out-Null
+    $stopExitCode = $LASTEXITCODE
+    if ($stopExitCode -ne 0) {
+        throw "Could not stop the temporary Windows DNS Client ETW session. Exit code $stopExitCode."
+    }
+    $traceStarted = $false
+
+    & "$env:WINDIR\System32\tracerpt.exe" $tracePath -summary $summaryPath -of XML -o $xmlPath -y | Out-Null
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $xmlPath) -or !(Test-Path -LiteralPath $summaryPath)) {
+        throw "Could not decode the temporary Windows DNS Client ETW trace. Exit code $LASTEXITCODE."
+    }
+
+    $lostEventMatch = [regex]::Match((Get-Content -LiteralPath $summaryPath -Raw), '(?m)^\s*Total Events\s+Lost\s+(?<count>\d+)\s*$')
+    if (!$lostEventMatch.Success) {
+        throw 'The DNS Client ETW summary did not report an event-loss count.'
+    }
+    if ([Int64]$lostEventMatch.Groups['count'].Value -ne 0) {
+        throw "The DNS Client ETW trace lost $($lostEventMatch.Groups['count'].Value) events."
+    }
+
+    [xml]$trace = Get-Content -LiteralPath $xmlPath -Raw
+    $matchingEvents = @(
+        $trace.SelectNodes("//*[local-name()='Event']") |
+            Where-Object {
+                $queryField = $_.SelectSingleNode("./*[local-name()='EventData']/*[local-name()='Data'][@Name='QueryName']")
+                $null -ne $queryField -and
+                    [String]::Equals($queryField.InnerText.Trim(), $queryName, [StringComparison]::OrdinalIgnoreCase)
+            }
+    )
+    if ($matchingEvents.Count -eq 0) {
+        throw "The Windows DNS Client ETW trace did not contain the unique AppContainer query $queryName."
+    }
+
+    $initiatedCounts = @{}
+    $completedCounts = @{}
+    $completedStatuses = @()
+    $unexpectedNetworkEvidence = $false
+    $reportedProcessEvents = 0
+    $foreignProcessEvents = 0
+    $networkQueryObservationCount = 0
+    foreach ($eventRecord in $matchingEvents) {
+        $eventIdNode = $eventRecord.SelectSingleNode("./*[local-name()='System']/*[local-name()='EventID']")
+        $executionNode = $eventRecord.SelectSingleNode("./*[local-name()='System']/*[local-name()='Execution']")
+        $eventId = if ($eventIdNode) { [int]$eventIdNode.InnerText } else { 0 }
+        $eventProcessId = if ($executionNode) { $executionNode.GetAttribute('ProcessID') } else { '' }
+        if ($eventProcessId -eq $clientProcessId) {
+            $reportedProcessEvents++
+        }
+        else {
+            $foreignProcessEvents++
+        }
+
+        if ($eventId -eq 3006) {
+            $typeField = $eventRecord.SelectSingleNode("./*[local-name()='EventData']/*[local-name()='Data'][@Name='QueryType']")
+            $networkQueryField = $eventRecord.SelectSingleNode("./*[local-name()='EventData']/*[local-name()='Data'][@Name='IsNetworkQuery']")
+            $queryType = 0
+            if (!$typeField -or ![Int32]::TryParse($typeField.InnerText.Trim(), [ref]$queryType)) {
+                throw 'The DNS query initiation event did not include a valid query type.'
+            }
+            $queryTypeKey = [string]$queryType
+            if (!$initiatedCounts.ContainsKey($queryTypeKey)) { $initiatedCounts[$queryTypeKey] = 0 }
+            $initiatedCounts[$queryTypeKey]++
+            $isNetworkQuery = if ($networkQueryField) { $networkQueryField.InnerText.Trim() } else { '' }
+            if ($isNetworkQuery -eq '0') {
+                $networkQueryObservationCount++
+            }
+            else {
+                $unexpectedNetworkEvidence = $true
+            }
+        }
+        elseif ($eventId -eq 3008) {
+            $typeField = $eventRecord.SelectSingleNode("./*[local-name()='EventData']/*[local-name()='Data'][@Name='QueryType']")
+            $statusField = $eventRecord.SelectSingleNode("./*[local-name()='EventData']/*[local-name()='Data'][@Name='QueryStatus']")
+            $queryType = 0
+            if (!$typeField -or ![Int32]::TryParse($typeField.InnerText.Trim(), [ref]$queryType)) {
+                throw 'The DNS query completion event did not include a valid query type.'
+            }
+            $queryTypeKey = [string]$queryType
+            if (!$completedCounts.ContainsKey($queryTypeKey)) { $completedCounts[$queryTypeKey] = 0 }
+            $completedCounts[$queryTypeKey]++
+            $status = if ($statusField) { $statusField.InnerText.Trim() } else { '' }
+            $completedStatuses += $status
+            # Status 87 is an invalid-parameter completion, not a policy denial. The no-egress gate is IsNetworkQuery=0 and no DNS response event.
+            if ($status -notin @('5', '87')) {
+                $unexpectedNetworkEvidence = $true
+            }
+        }
+        else {
+            $unexpectedNetworkEvidence = $true
+        }
+    }
+
+    if ($initiatedCounts.Count -eq 0 -or $completedCounts.Count -eq 0) {
+        throw "The ETW trace did not include both DNS query initiation and completion events for $queryName."
+    }
+    if ($reportedProcessEvents -eq 0) {
+        throw "The DNS Client ETW events for $queryName did not carry the reported AppContainer process ID $clientProcessId."
+    }
+    if ($foreignProcessEvents -ne 0) {
+        throw "The DNS Client ETW trace contains matching query events outside the AppContainer process ID $clientProcessId."
+    }
+    $initiatedQueryCount = ($initiatedCounts.Values | Measure-Object -Sum).Sum
+    if ($networkQueryObservationCount -ne $initiatedQueryCount) {
+        throw "The DNS Client ETW trace did not confirm that every matching query initiation stayed outside the network path."
+    }
+    if ((Compare-Object @($initiatedCounts.Keys | Sort-Object) @($completedCounts.Keys | Sort-Object)).Count -ne 0) {
+        throw 'The DNS Client ETW trace contains an initiation without a completion or a completion without an initiation.'
+    }
+    foreach ($queryType in $initiatedCounts.Keys) {
+        if ($initiatedCounts[$queryType] -ne $completedCounts[$queryType]) {
+            throw "The DNS Client ETW trace has unmatched query type $queryType events. Initiated=$($initiatedCounts[$queryType]), completed=$($completedCounts[$queryType])."
+        }
+    }
+    if ($unexpectedNetworkEvidence) {
+        throw "The DNS Client ETW trace recorded a network query, response, or unclassified completion for $queryName. Query statuses=[$($completedStatuses -join ',')]."
+    }
+
+    Add-StepSummary "Windows DNS Client ETW recorded $initiatedQueryCount matched local-only query initiation and completion event(s) for AppContainer process $clientProcessId with zero lost trace events."
+    Add-StepSummary "- Completion statuses: $($completedStatuses -join ', ') (5=access denied, 87=invalid parameter). Every matching initiation reported IsNetworkQuery=0."
+    Write-Output "Windows DNS Client ETW matched the AppContainer PID $clientProcessId, paired every query type, and lost no events. Completion statuses: $($completedStatuses -join ',')."
 }
 catch {
     $failure = $_.Exception.Message
 }
 finally {
-    if ($restoreDnsChannel) {
-        & "$env:WINDIR\System32\wevtutil.exe" sl $dnsChannel /e:false
-    }
-    if ($null -ne $originalDnsChannelEnabled) {
-        $restoredChannelState = & "$env:WINDIR\System32\wevtutil.exe" gl $dnsChannel
-        $restoreFailure = $null
+    if ($traceStarted) {
+        & "$env:WINDIR\System32\logman.exe" stop $sessionName -ets | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            $restoreFailure = "Could not verify the restored DNS Client channel state. Exit code $LASTEXITCODE."
+            $stopFailure = "Could not stop the temporary DNS Client ETW session. Exit code $LASTEXITCODE."
+            if ($failure) { $failure = "$failure $stopFailure" }
+            else { $failure = $stopFailure }
         }
-        else {
-            $restoredEnabledLine = $restoredChannelState | Select-String -Pattern '^enabled:\s*(true|false)\s*$' | Select-Object -First 1
-            if (!$restoredEnabledLine) {
-                $restoreFailure = 'The restored DNS Client channel state did not include an enabled value.'
-            }
-            else {
-                $restoredEnabled = $restoredEnabledLine.Matches[0].Groups[1].Value -eq 'true'
-                if ($restoredEnabled -ne $originalDnsChannelEnabled) {
-                    $restoreFailure = "The DNS Client channel state differs from its original value. Original=$originalDnsChannelEnabled, restored=$restoredEnabled."
-                }
-                else {
-                    Write-Output "DNS Client Operational channel state verified as $restoredEnabled."
+    }
+
+    foreach ($path in @($tracePath, $xmlPath, $summaryPath)) {
+        if (Test-Path -LiteralPath $path) {
+            try {
+                Remove-Item -LiteralPath $path -Force
+                if (Test-Path -LiteralPath $path) {
+                    throw 'The file still exists after removal.'
                 }
             }
-        }
-        if ($restoreFailure) {
-            if ($failure) {
-                $failure = "$failure $restoreFailure"
-            }
-            else {
-                $failure = $restoreFailure
+            catch {
+                $cleanupFailure = "Could not remove the temporary DNS Client trace file $path. $($_.Exception.Message)"
+                if ($failure) { $failure = "$failure $cleanupFailure" }
+                else { $failure = $cleanupFailure }
             }
         }
     }

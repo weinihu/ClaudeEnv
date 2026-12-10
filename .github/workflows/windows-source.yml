@@ -30,6 +30,8 @@ jobs:
 
       - name: Run elevated temporary AppContainer WFP proof
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          CLAUDEENV_GITHUB_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         shell: pwsh
         run: |
           function Write-WfpStage {

@@ -107,7 +107,11 @@ internal static class AppContainerProof
         }
         if ((injectFailureAfterPolicy || simulateInterruptionAfterPolicy) && !wfpEnabled)
             throw new ArgumentException("The cleanup failure injections require --wfp.");
-        if (wfpEnabled) EnsureAdministrator();
+        if (wfpEnabled)
+        {
+            EnsureHostedWindowsRunner();
+            EnsureAdministrator();
+        }
         var sourceClaudePath = String.IsNullOrWhiteSpace(claudeSource) ? "" : Path.GetFullPath(claudeSource);
         var profileName = "ClaudeEnvProof-" + Guid.NewGuid().ToString("N");
         var testRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), profileName);
@@ -294,11 +298,9 @@ internal static class AppContainerProof
             plan.FindAll(item => !item.Permit && item.IsHardAction).Count != 2)
             throw new InvalidOperationException("The deterministic WFP filter plan is invalid.");
         if (IsBlockedProbeResult("Direct IPv4 TCP=", "missing") ||
-            IsBlockedProbeResult("System DNS lookup=", "socket-HostNotFound") ||
             !IsBlockedProbeResult("Direct IPv4 TCP=", "SocketException") ||
-            !IsBlockedProbeResult("System DNS lookup=", "socket-TimedOut") ||
-            IsBlockedProbeResult("System DNS lookup=", "resolved-1"))
-            throw new InvalidOperationException("The WFP probe result classifier does not fail closed on missing or answered DNS observations.");
+            IsBlockedProbeResult("Direct IPv4 TCP=", "connected"))
+            throw new InvalidOperationException("The WFP probe result classifier does not require explicit direct-network denial.");
         var loopbackCondition = V4AddressCondition(RemoteAddressCondition, RelayLoopbackAddressHostOrder, UInt32.MaxValue);
         try
         {
@@ -324,6 +326,28 @@ internal static class AppContainerProof
             return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
+    private static void EnsureHostedWindowsRunner()
+    {
+        var workspace = Environment.GetEnvironmentVariable("GITHUB_WORKSPACE");
+        var runnerTemp = Environment.GetEnvironmentVariable("RUNNER_TEMP");
+        var runId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID");
+        long parsedRunId;
+        if (!String.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true", StringComparison.OrdinalIgnoreCase) ||
+            !String.Equals(Environment.GetEnvironmentVariable("CLAUDEENV_GITHUB_RUNNER_ENVIRONMENT"), "github-hosted", StringComparison.OrdinalIgnoreCase) ||
+            !String.Equals(Environment.GetEnvironmentVariable("RUNNER_OS"), "Windows", StringComparison.OrdinalIgnoreCase) ||
+            !String.Equals(Environment.GetEnvironmentVariable("GITHUB_REPOSITORY"), "weinihu/ClaudeEnv", StringComparison.OrdinalIgnoreCase) ||
+            !Int64.TryParse(runId, out parsedRunId) || parsedRunId <= 0 ||
+            String.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace) ||
+            String.IsNullOrWhiteSpace(runnerTemp) || !Directory.Exists(runnerTemp))
+            throw new InvalidOperationException("WFP feasibility mode runs only in the isolated ClaudeEnv GitHub Actions Windows runner.");
+
+        var workspacePath = Path.GetFullPath(workspace).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var workingPath = Path.GetFullPath(Environment.CurrentDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!String.Equals(workingPath, workspacePath, StringComparison.OrdinalIgnoreCase) &&
+            !workingPath.StartsWith(workspacePath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("WFP feasibility mode must run from inside the ClaudeEnv GitHub workspace.");
+    }
+
     private static void EnsureAdministrator()
     {
         if (!IsAdministrator())
@@ -332,6 +356,7 @@ internal static class AppContainerProof
 
     private static int RecoverInterruptedRun(string statePath)
     {
+        EnsureHostedWindowsRunner();
         EnsureAdministrator();
         var fullStatePath = Path.GetFullPath(statePath);
         var recoveryDirectory = Path.GetFullPath(Path.Combine(
@@ -519,7 +544,7 @@ internal static class AppContainerProof
             failures.Add("Second loopback TCP result was not a blocked connection (" + otherTcp + ").");
         else Console.WriteLine("Second loopback TCP=blocked (" + otherTcp + ").");
         if (!relayListener.Pending()) failures.Add("Relay listener did not observe the allowed connection.");
-        foreach (var key in new[] { "Direct IPv4 TCP=", "Direct IPv6 TCP=", "Direct UDP DNS=", "System DNS lookup=" })
+        foreach (var key in new[] { "Direct IPv4 TCP=", "Direct IPv6 TCP=", "Direct UDP DNS=" })
         {
             var value = FindReport(report, key);
             if (!IsBlockedProbeResult(key, value))
@@ -546,12 +571,6 @@ internal static class AppContainerProof
     private static bool IsBlockedProbeResult(string key, string value)
     {
         if (String.IsNullOrEmpty(value) || value == "missing") return false;
-        if (key == "System DNS lookup=")
-        {
-            return value == "socket-TimedOut" || value == "socket-NetworkUnreachable" ||
-                value == "socket-HostUnreachable" || value == "socket-AccessDenied" ||
-                value == "socket-ConnectionRefused" || value == "socket-TryAgain";
-        }
 
         return value == "SocketException" || value == "timeout" ||
             value == "socket-TimedOut" || value == "socket-NetworkUnreachable" ||
