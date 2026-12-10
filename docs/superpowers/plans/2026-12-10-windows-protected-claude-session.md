@@ -6,7 +6,7 @@
 
 **Status:** The broker plan is provisional until hosted no-exemption WFP proves cross-process adapter loopback. Do not add or remove machine-wide AppContainer loopback exemptions.
 
-**Architecture:** Keep the WinForms client at standard privilege. A LocalSystem service authenticates the caller, creates the user's AppContainer profile, owns persistent WFP deny filters and the dynamic exact-adapter-port permit, and starts a signed broker in the caller's interactive session. The broker launches a signed HTTP CONNECT adapter and Claude in one no-capability AppContainer and kill-on-close Job Object. Only the adapter receives two anonymous pipe handles through an explicit handle list. It multiplexes tunnel data to the broker, which forwards streams through the client-owned local relay. The service removes only its own state after broker-confirmed process exit or recovery verification.
+**Architecture:** Keep the WinForms client at standard privilege. A client-owned, signed setup helper requests explicit UAC approval to install or remove the fixed LocalSystem service package. The service authenticates the caller, creates the user's AppContainer profile, owns persistent WFP deny filters and the dynamic exact-adapter-port permit, and starts a signed broker in the caller's interactive session. The broker launches a signed HTTP CONNECT adapter and Claude in one no-capability AppContainer and kill-on-close Job Object. Only the adapter receives two anonymous pipe handles through an explicit handle list. It multiplexes tunnel data to the broker, which forwards streams through the client-owned local relay. The service removes only its own state after broker-confirmed process exit or recovery verification.
 
 **Tech Stack:** C# targeting the repository's .NET Framework 4.8 Windows client, Windows service, and interactive-session broker, `ServiceBase`, `WTSQueryUserToken`, `CreateProcessAsUser`, AppContainer `SECURITY_CAPABILITIES`, Windows Filtering Platform APIs, authenticated named pipes, inherited anonymous pipes, existing `SalesTests.exe` acceptance harness, GitHub Actions hosted Windows runner.
 
@@ -107,40 +107,45 @@ Review native struct layouts, persistent state ownership, cleanup order, process
 
 **Files:**
 - Create: `work/sales/ProtectionService.cs`
+- Create: `work/sales/ProtectionServiceInstaller.cs`
+- Create: `work/sales/ProtectionServicePackage.cs`
 - Create: `work/sales/ProtectionPipeServer.cs`
 - Create: `work/sales/ProtectionHostClient.cs`
 - Create: `work/sales/ProtectionBroker.cs`
 - Create: `work/sales/ProtectionBrokerClient.cs`
 - Modify: `work/sales/SalesWindow.cs`
 - Modify: `work/sales/build.ps1`
-- Modify: `work/sales/admin-worker.mjs`
-- Modify: `work/sales/AdminRuntime.cs`
 - Modify: `work/sales/SalesTests.cs`
+- Modify: `work/sales/Test-WindowsSource.ps1`
 
 **Interfaces:**
 - `ProtectionService : ServiceBase` runs as LocalSystem, recovers stale ClaudeEnv session records during `OnStart`, accepts authenticated UI and broker control pipes, and coordinates WFP policy and broker lifetime.
 - `ProtectionPipeServer` accepts only one current-user UI client per run, obtains the client process ID with `GetNamedPipeClientProcessId`, verifies its session using `ProcessIdToSessionId`, and obtains the caller's primary token with `WTSQueryUserToken`.
 - `ProtectionBroker` runs under that verified interactive-session token. It creates the AppContainer adapter and Claude processes in the same session, passes only two anonymous pipe handles to the adapter through `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and owns the shared kill-on-close Job Object. Claude inherits no pipe handles. A service control-pipe disconnect closes the Job Object.
-- `ProtectionHostClient.InstallOrRepair()` and `Remove()` send narrow `install-protection-service` and `remove-protection-service` actions to the elevated AdminRuntime worker. The worker installs the signed service under `%ProgramFiles%\ClaudeEnv` and registers its LocalSystem service entry. It never accepts caller-selected service names or paths.
+- `ProtectionHostClient.InstallOrRepair()` and `Remove()` start the client-owned signed setup helper with an explicit UAC prompt and narrow `install-protection-service` or `remove-protection-service` action. The helper verifies its embedded package manifest and binary hash, installs only service `ClaudeEnvProtection` under `%ProgramFiles%\ClaudeEnv`, and creates a LocalSystem service entry. It rejects caller-selected service names and paths. The card administration executable and its `AdminRuntime` worker do not participate in customer protection installation.
 - `ProtectionHostClient.Start(string executable, string workingDirectory, string claudeConfigDirectory, int relayPort, Action<Action> authorizeResume)` connects to the service over a random pipe, sends a run token and validated launch paths, waits for `Prepared`, invokes `authorizeResume`, sends `Resume`, and returns an `IClaudeProcessLease` that sends `Stop` and closes the pipe on `Dispose`.
 - The service creates the AppContainer profile and user-owned ACL entries while impersonating the verified UI caller. It uses the corresponding WTS primary token with `CreateProcessAsUser` only to launch the broker, with handle inheritance disabled across sessions.
 - The broker control pipe is limited to the service and verified caller logon SID, and the service matches its kernel-reported peer PID to the retained broker process handle. The adapter and broker exchange bounded multiplexed data frames over inherited anonymous pipes. The adapter is the only inherited-pipe recipient.
 
-- [ ] **Step 1: Test named-pipe identity and token validation**
+- [x] **Step 1: Test named-pipe identity and token validation**
 
 Add fixture modes for same-user acceptance, wrong-user rejection, wrong-session rejection, invalid run token rejection, a second client rejection, malformed message rejection, and client disconnect. Verify broker disconnect closes the AppContainer Job Object before the service removes WFP state. Verify service disconnect makes the broker close the Job Object. Match the broker pipe peer PID to the retained process handle and verify its logon SID and session.
 
-- [ ] **Step 2: Implement host command dispatch and pipe ACL**
+- [x] **Step 2: Implement host command dispatch and pipe ACL**
 
 Use separate cryptographically random named pipes for UI-to-service and broker-to-service connections. Their ACLs allow LocalSystem and the verified caller logon SID. Bind each pipe to a 256-bit per-run token. Host commands are limited to `Start`, `Prepared`, `Resume`, `Running`, `Heartbeat`, and `Stop`. Reject fields not in each command schema. Do not write pipe payloads, environment settings, executable command lines, tokens, or SOCKS5 credentials to logs. The service checks the broker pipe's kernel-reported PID against its retained process handle and expected session token.
 
-- [ ] **Step 3: Test authenticated service installation and restore**
+- [x] **Step 3: Test authenticated service installation and restore**
 
-Extend `AdminTests` with fixture actions for `install-protection-service` and `remove-protection-service`. Use a temporary fixture service name and image hash only in a test build. Assert the worker rejects an unknown action, a caller-supplied service name, a path outside its signed installation directory, and a mismatched service image hash. Verify install is idempotent and restore removes only the fixture service and its registered binary.
+Add `ProtectionServicePackage`, `ProtectionServiceInstaller`, and a narrow `IProtectionServiceOperations` seam to the Windows client source. `ProtectionServicePackage` contains the manifest's service name, install root, executable name, and SHA-256. The production package factory reads one fixed embedded manifest. The fixture factory exists only in the `PROTECTION_SERVICE_INSTALL_TESTS` compilation of `SalesTests`, uses an isolated temporary service name/path and known image bytes, and is absent from the production client/helper build.
+
+Add a strict setup-action parser that accepts only one argument, either `install-protection-service` or `remove-protection-service`. It rejects every extra argument, so callers cannot choose the service name, installation path, or image hash. The installer validates the package manifest and the source image digest before performing any service operation. Installation creates the manifest's exact service with LocalSystem and automatic start, or succeeds idempotently when the existing service configuration and installed image hash match. It refuses a conflicting service or image. Restore stops and removes only the matching manifest-owned service and image.
+
+Add `--protection-service-install` to `SalesTests` and run it from `Test-WindowsSource.ps1`. The observable Service Control Manager fixture verifies unknown/extra action arguments are rejected, caller-supplied names and paths are rejected, image hash mismatch is rejected before SCM mutation, matching install is idempotent, conflicting service entries survive, and restore removes only the fixture service and its registered binary.
 
 - [ ] **Step 4: Install the one-time Windows service**
 
-Use the signed service binary under `%ProgramFiles%\ClaudeEnv`, exact service name `ClaudeEnvProtection`, LocalSystem logon, and automatic start. The elevated AdminRuntime worker creates this service only when the package manifest's fixed path and embedded SHA-256 match. Restore stops only this service, removes its service registration, deletes its install directory, and removes product-owned profiles, WFP state, ACL entries, and recovery records. Restore leaves the machine-wide loopback exemption list unchanged.
+Use the signed service binary under `%ProgramFiles%\ClaudeEnv`, exact service name `ClaudeEnvProtection`, LocalSystem logon, and automatic start. The dedicated elevated setup helper creates this service only when the embedded package manifest's fixed path and SHA-256 match. Restore stops only this service, removes its service registration, deletes its install directory, and removes product-owned profiles, WFP state, ACL entries, and recovery records. Restore leaves the machine-wide loopback exemption list unchanged.
 
 - [ ] **Step 5: Test startup, health resume, and disconnect**
 
