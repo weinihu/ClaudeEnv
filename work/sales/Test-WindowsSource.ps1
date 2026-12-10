@@ -45,6 +45,12 @@ try {
         '-StandaloneTrial', '-PrivateRuntimePreview', '-Output', $clientPreview, '-TestsOutput', $clientTests
     )
 
+    foreach ($mode in @('--protected-host-protocol', '--adapter-tunnel-protocol', '--protected-connect-parser',
+            '--protected-connect-listener', '--protected-wfp-policy')) {
+        Write-Host "Running Windows client fixture $mode"
+        Invoke-CheckedProcess -Executable $clientTests -Arguments @($mode)
+    }
+
     $policy = Join-Path $root 'policy.json'
     foreach ($mode in @('', 'standalone-core', 'private-runtime', 'managed-claude')) {
         $arguments = @($policy)

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -392,7 +393,9 @@ internal static class AppContainerProof
             plan.FindAll(item => !item.Permit).Count != 2 ||
             plan.Find(item => item.Permit).Conditions.Length != 4 ||
             !plan.Find(item => item.Permit).IsHardAction ||
-            plan.FindAll(item => !item.Permit && item.IsHardAction).Count != 2)
+            plan.FindAll(item => !item.Permit && item.IsHardAction).Count != 2 ||
+            GetNativeFilterFlags(plan.Find(item => item.Permit)) != FwpmFilterFlagClearActionRight ||
+            plan.FindAll(item => !item.Permit).Any(item => GetNativeFilterFlags(item) != 0))
             throw new InvalidOperationException("The deterministic WFP filter plan is invalid.");
         if (IsBlockedProbeResult("Direct IPv4 TCP=", "missing") ||
             !IsBlockedProbeResult("Direct IPv4 TCP=", "SocketException") ||
@@ -750,6 +753,11 @@ internal static class AppContainerProof
         };
     }
 
+    private static uint GetNativeFilterFlags(PolicyFilter policy)
+    {
+        return policy.Permit == policy.IsHardAction ? FwpmFilterFlagClearActionRight : 0u;
+    }
+
     private static void ApplyPolicy(IntPtr engine, Guid subLayerKey, IntPtr packageSid, int relayPort)
     {
         var subLayer = new FwpmSubLayer0 {
@@ -792,7 +800,7 @@ internal static class AppContainerProof
             var filter = new FwpmFilter0 {
                 FilterKey = Guid.NewGuid(),
                 DisplayData = new FwpmDisplayData0 { Name = name, Description = description },
-                Flags = policy.IsHardAction ? 0u : FwpmFilterFlagClearActionRight,
+                Flags = GetNativeFilterFlags(policy),
                 LayerKey = policy.Layer,
                 SubLayerKey = subLayerKey,
                 Weight = new FwpValue0 { Type = FwpUint64, UInt64 = weightValue },

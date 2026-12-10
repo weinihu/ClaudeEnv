@@ -74,15 +74,18 @@ Review the diff for unbounded allocation, malformed length handling, credentials
 - Create: `work/sales/WindowsWfpPolicySessionTests.cs`
 - Modify: `work/sales/build.ps1`
 - Modify: `work/sales/SalesTests.cs`
+- Modify: `work/sales/Test-WindowsSource.ps1`
 
 **Interfaces:**
-- `WindowsWfpPolicySession.Start(string appContainerSid, int adapterPort)` installs persistent package deny filters and a dynamic exact-loopback-port permit for an already created AppContainer profile.
+- `WindowsWfpPolicySession.Prepare(string appContainerSid, int adapterPort)` creates the run-scoped provider, sublayer, filter, AppContainer SID, and port identifiers before the service writes its recovery journal. `Start(WindowsWfpPolicyIdentity identity)` installs the policy only after the journal is durable.
 - The policy session exposes its provider, sublayer, filter, run, AppContainer SID, and adapter-port identifiers for the service recovery journal.
 - Cleanup closes the broker Job Object first, closes the dynamic permit second, then removes only this run's persistent filters, ACL entries, profile, and recovery state.
 
-- [ ] **Step 1: Extract policy interop into the service source**
+- [x] **Step 1: Extract policy interop into the service source**
 
-Move the minimal native structures and methods from `work/windows-isolation/AppContainerProof.cs` into `WindowsWfpPolicySession`. Create the AppContainer profile with zero network capabilities. The filter plan must have one exact loopback TCP permit and hard package blocks for IPv4 and IPv6 TCP/UDP. Reuse the existing session IDs, run ID, loopback SID, and relay port validation from the proof harness.
+Move the minimal native WFP structures and methods from `work/windows-isolation/AppContainerProof.cs` into `WindowsWfpPolicySession`. Consume the AppContainer SID created by the service for a profile with zero network capabilities. The filter plan must have one exact loopback TCP hard permit and hard package blocks for IPv4 and IPv6 TCP/UDP. Prepare and persist the recovery identity before adding any WFP object. Reuse the existing session IDs, run ID, loopback SID, and relay port validation from the proof harness.
+
+The offline fixture confirms the exact filter plan, native hard/soft action flags, profile SID shape, recovery identity, and x64 structure sizes and offsets. The proof harness self-test uses the same hard-permit flag mapping. These checks do not exercise WFP installation or egress enforcement.
 
 - [ ] **Step 2: Add hosted WFP session fixtures**
 

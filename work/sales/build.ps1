@@ -53,7 +53,7 @@ try {
     }
     $sources = @("$root\LicenseClient.cs", "$root\ClaudeProxyEnvironment.cs", "$root\ClashVergeLauncher.cs", "$root\CommercialRouting.cs", "$root\SalesWindow.cs", "$root\GuardedSession.cs",
         "$root\PrivateMihomoRuntime.cs", "$root\ManagedProcessJob.cs", "$root\ManagedClaudeSession.cs", "$root\ClaudeCodeLauncher.cs",
-        "$root\DesktopTheme.cs", "$root\StaticProxyCheck.cs", "$root\ClaudeCleanup.cs", "$root\RunActivityView.cs", "$root\ProtectedHostProtocol.cs", "$root\AdapterTunnelProtocol.cs", "$root\ProtectedHttpConnectAdapter.cs",
+        "$root\DesktopTheme.cs", "$root\StaticProxyCheck.cs", "$root\ClaudeCleanup.cs", "$root\RunActivityView.cs", "$root\ProtectedHostProtocol.cs", "$root\AdapterTunnelProtocol.cs", "$root\ProtectedHttpConnectAdapter.cs", "$root\WindowsWfpPolicySession.cs",
         "$lib\Mihomo.cs", "$lib\ProxyChain.cs", "$lib\SecureDnsProxy.cs", "$lib\BrowserSettings.cs")
     & $compiler @shared /target:winexe "/out:$Output" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Client compilation failed.' }
@@ -65,7 +65,7 @@ try {
         }
         $testShared = @($shared) + @(
             "/resource:$mihomoRuntime,mihomo-runtime.zip", "/resource:$mihomoLicense,mihomo-runtime-LICENSE.txt")
-        & $compiler @testShared /main:SalesTests "/out:$TestsOutput" @sources "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$lib\BrowserProbe.cs"
+        & $compiler @testShared /main:SalesTests "/out:$TestsOutput" @sources "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$lib\BrowserProbe.cs"
         if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
     }
 } finally {

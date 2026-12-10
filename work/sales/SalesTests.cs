@@ -64,6 +64,11 @@ internal static class SalesTests
             TestProtectedConnectListener();
             return;
         }
+        if (args.Length == 1 && args[0] == "--protected-wfp-policy")
+        {
+            WindowsWfpPolicySessionTests.Run();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--windows-registry-proxy-environment")
         {
             TestWindowsRegistryProxyEnvironment();
