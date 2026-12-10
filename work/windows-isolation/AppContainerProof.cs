@@ -32,6 +32,7 @@ internal static class AppContainerProof
     private const uint FwpUint64 = 4;
     private const uint FwpSid = 13;
     private const uint FwpV4AddressMask = 0x00000100;
+    private const uint SeGroupEnabled = 0x00000004;
     private const int TokenAppContainerSid = 31;
 
     private static int Main(string[] args)
@@ -121,6 +122,7 @@ internal static class AppContainerProof
         var recoveryFile = Path.Combine(recoveryDirectory, profileName + ".txt");
         WfpSession wfpSession = null;
         Mutex loopbackConfigMutex = null;
+        CapabilityInfo networkCapability = null;
         var ownsLoopbackConfigMutex = false;
         List<LoopbackEntry> priorLoopback = null;
         var createdRecoveryDirectory = false;
@@ -139,8 +141,9 @@ internal static class AppContainerProof
                 Console.WriteLine("Unrelated host direct IPv4 TCP before policy=connected.");
                 priorLoopback = GetLoopbackExemptions();
                 WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback);
+                networkCapability = CapabilityInfo.Create("internetClient");
             }
-            CreateAppContainerProfile(profileName, out appContainerSid);
+            CreateAppContainerProfile(profileName, networkCapability, out appContainerSid);
             if (wfpEnabled) WriteRecoveryState(recoveryFile, profileName, testRoot, priorLoopback, GetSidString(appContainerSid));
             GrantTestFolderAccess(testRoot, appContainerSid);
             File.Copy(Assembly.GetExecutingAssembly().Location, executablePath, true);
@@ -182,7 +185,7 @@ internal static class AppContainerProof
 
             var arguments = "--inside " + Quote(testRoot) + " " + Quote(customerProject) + " " +
                 Quote(projectRoot) + " " + Quote(claudePath) + " " + tcpPort + " " + deniedTcpPort + " " + udpPort;
-            var exitCode = StartInAppContainer(executablePath, arguments, testRoot, appContainerSid, 30000);
+            var exitCode = StartInAppContainer(executablePath, arguments, testRoot, appContainerSid, networkCapability, 30000);
             if (exitCode != 0)
                 throw new InvalidOperationException("Restricted AppContainer process exited with code " + exitCode + ".");
 
@@ -242,6 +245,8 @@ internal static class AppContainerProof
                 if (Directory.Exists(testRoot)) throw new IOException("The temporary AppContainer test directory remains after cleanup.");
             }
             catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
+            try { if (networkCapability != null) networkCapability.Dispose(); }
+            catch (Exception exception) { if (cleanupError == null) cleanupError = exception; }
             if (cleanupError == null)
             {
                 if (wfpEnabled && File.Exists(recoveryFile)) File.Delete(recoveryFile);
@@ -270,6 +275,8 @@ internal static class AppContainerProof
             Marshal.SizeOf(typeof(FwpmFilter0)) != 200 ||
             Marshal.SizeOf(typeof(FwpmSubLayer0)) != 72 ||
             Marshal.SizeOf(typeof(FwpmSession0)) != 72 ||
+            Marshal.SizeOf(typeof(SidAndAttributes)) != 16 ||
+            Marshal.SizeOf(typeof(SecurityCapabilities)) != 24 ||
             Marshal.SizeOf(typeof(JobObjectExtendedLimits)) != 144)
             throw new InvalidOperationException("The x64 native interop layouts do not match the WFP and Job Object definitions.");
 
@@ -281,7 +288,13 @@ internal static class AppContainerProof
             !plan.Find(item => item.Permit).IsHardAction ||
             plan.FindAll(item => !item.Permit && item.IsHardAction).Count != 2)
             throw new InvalidOperationException("The deterministic WFP filter plan is invalid.");
-        Console.WriteLine("WFP plan and x64 interop-layout self-test passed.");
+        using (var networkCapability = CapabilityInfo.Create("internetClient"))
+        {
+            var capabilitySid = GetSidString(networkCapability.Sid);
+            if (!capabilitySid.StartsWith("S-1-15-3-", StringComparison.Ordinal))
+                throw new InvalidOperationException("The internetClient capability did not produce an AppContainer capability SID.");
+        }
+        Console.WriteLine("WFP plan, x64 interop layouts, and internetClient capability SID self-test passed.");
         return 0;
     }
 
@@ -635,6 +648,89 @@ internal static class AppContainerProof
         public Guid Layer;
         public string[] Conditions;
     }
+    private sealed class CapabilityInfo : IDisposable
+    {
+        private IntPtr sid;
+        private IntPtr attributes;
+        public IntPtr AttributesPointer { get { return attributes; } }
+        public IntPtr Sid { get { return sid; } }
+
+        private CapabilityInfo(IntPtr capabilitySid, IntPtr attributesPointer)
+        {
+            sid = capabilitySid;
+            attributes = attributesPointer;
+        }
+
+        public static CapabilityInfo Create(string capabilityName)
+        {
+            IntPtr groupSids = IntPtr.Zero;
+            IntPtr capabilitySids = IntPtr.Zero;
+            uint groupSidCount = 0;
+            uint capabilitySidCount = 0;
+            IntPtr capabilitySid = IntPtr.Zero;
+            IntPtr capabilityAttributes = IntPtr.Zero;
+            var capabilitySidTransferred = false;
+            try
+            {
+                if (!DeriveCapabilitySidsFromName(capabilityName, out groupSids, out groupSidCount,
+                    out capabilitySids, out capabilitySidCount))
+                    throw new InvalidOperationException("Could not derive the " + capabilityName + " AppContainer capability SID. Error " + Marshal.GetLastWin32Error());
+                if (capabilitySidCount != 1 || capabilitySids == IntPtr.Zero)
+                    throw new InvalidOperationException("Expected one SID for AppContainer capability " + capabilityName + ".");
+
+                capabilitySid = Marshal.ReadIntPtr(capabilitySids);
+                capabilityAttributes = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SidAndAttributes)));
+                Marshal.StructureToPtr(new SidAndAttributes { Sid = capabilitySid, Attributes = SeGroupEnabled }, capabilityAttributes, false);
+                var result = new CapabilityInfo(capabilitySid, capabilityAttributes);
+                capabilitySidTransferred = true;
+                capabilitySid = IntPtr.Zero;
+                capabilityAttributes = IntPtr.Zero;
+                return result;
+            }
+            finally
+            {
+                FreeSidArray(groupSids, groupSidCount);
+                if (capabilitySids != IntPtr.Zero)
+                {
+                    for (var i = 0; i < capabilitySidCount; i++)
+                    {
+                        if (capabilitySidTransferred && i == 0) continue;
+                        var sid = Marshal.ReadIntPtr(capabilitySids, checked((int)(i * (uint)IntPtr.Size)));
+                        if (sid != IntPtr.Zero) LocalFree(sid);
+                    }
+                    LocalFree(capabilitySids);
+                    capabilitySid = IntPtr.Zero;
+                }
+                if (capabilitySid != IntPtr.Zero) LocalFree(capabilitySid);
+                if (capabilityAttributes != IntPtr.Zero) Marshal.FreeHGlobal(capabilityAttributes);
+            }
+        }
+
+        private static void FreeSidArray(IntPtr sidArray, uint sidCount)
+        {
+            if (sidArray == IntPtr.Zero) return;
+            for (var i = 0; i < sidCount; i++)
+            {
+                var sid = Marshal.ReadIntPtr(sidArray, checked((int)(i * (uint)IntPtr.Size)));
+                if (sid != IntPtr.Zero) LocalFree(sid);
+            }
+            LocalFree(sidArray);
+        }
+
+        public void Dispose()
+        {
+            if (sid != IntPtr.Zero)
+            {
+                LocalFree(sid);
+                sid = IntPtr.Zero;
+            }
+            if (attributes != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(attributes);
+                attributes = IntPtr.Zero;
+            }
+        }
+    }
     private sealed class WfpSession : IDisposable
     {
         public IntPtr Handle { get; private set; }
@@ -835,7 +931,7 @@ internal static class AppContainerProof
     }
 
     private static int StartInAppContainer(string executablePath, string arguments, string workingDirectory,
-        IntPtr appContainerSid, int timeoutMilliseconds)
+        IntPtr appContainerSid, CapabilityInfo networkCapability, int timeoutMilliseconds)
     {
         IntPtr attributeList = IntPtr.Zero;
         IntPtr attributeValue = IntPtr.Zero;
@@ -856,6 +952,8 @@ internal static class AppContainerProof
 
             var capabilities = new SecurityCapabilities();
             capabilities.AppContainerSid = appContainerSid;
+            capabilities.Capabilities = networkCapability == null ? IntPtr.Zero : networkCapability.AttributesPointer;
+            capabilities.CapabilityCount = networkCapability == null ? 0u : 1u;
             attributeValue = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SecurityCapabilities)));
             Marshal.StructureToPtr(capabilities, attributeValue, false);
             if (!UpdateProcThreadAttribute(attributeList, 0, (IntPtr)ProcThreadAttributeSecurityCapabilities,
@@ -927,9 +1025,12 @@ internal static class AppContainerProof
         finally { Marshal.FreeHGlobal(buffer); }
     }
 
-    private static void CreateAppContainerProfile(string name, out IntPtr sid)
+    private static void CreateAppContainerProfile(string name, CapabilityInfo networkCapability, out IntPtr sid)
     {
-        var result = CreateAppContainerProfile(name, "Temporary ClaudeEnv proof", "Temporary test profile", IntPtr.Zero, 0, out sid);
+        var capabilities = networkCapability == null ? IntPtr.Zero : networkCapability.AttributesPointer;
+        var capabilityCount = networkCapability == null ? 0u : 1u;
+        var result = CreateAppContainerProfile(name, "Temporary ClaudeEnv proof", "Temporary test profile",
+            capabilities, capabilityCount, out sid);
         if (result < 0) Marshal.ThrowExceptionForHR(result);
     }
 
@@ -1267,6 +1368,12 @@ internal static class AppContainerProof
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool ConvertStringSidToSidW(string stringSid, out IntPtr sid);
+
+    [DllImport("KernelBase.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeriveCapabilitySidsFromName(string capabilityName,
+        out IntPtr capabilityGroupSids, out uint capabilityGroupSidCount,
+        out IntPtr capabilitySids, out uint capabilitySidCount);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetProcessHeap();
