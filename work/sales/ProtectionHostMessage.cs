@@ -223,15 +223,27 @@ internal sealed class ProtectionHostMessage
                 case 'n': return '\n';
                 case 'r': return '\r';
                 case 't': return '\t';
-                case 'u':
-                    ushort character;
-                    if (json.Length - position < 4 || !UInt16.TryParse(json.Substring(position, 4),
-                        NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out character))
-                        throw InvalidMessage();
-                    position += 4;
-                    return (char)character;
+                case 'u': return ReadUnicodeEscape();
                 default: throw InvalidMessage();
             }
+        }
+
+        private char ReadUnicodeEscape()
+        {
+            if (json.Length - position < 4) throw InvalidMessage();
+
+            var value = 0;
+            for (var digit = 0; digit < 4; digit++)
+            {
+                var character = json[position++];
+                int nibble;
+                if (character >= '0' && character <= '9') nibble = character - '0';
+                else if (character >= 'a' && character <= 'f') nibble = character - 'a' + 10;
+                else if (character >= 'A' && character <= 'F') nibble = character - 'A' + 10;
+                else throw InvalidMessage();
+                value = (value << 4) | nibble;
+            }
+            return (char)value;
         }
 
         private void Require(char character)

@@ -171,7 +171,21 @@ internal static class SalesTests
         ExpectProtocolFailure(new byte[] { 1, 0, 1, 0 }, "protected host rejects a message above the size limit");
         ExpectProtocolFailure(new byte[] { 1, 0 }, "protected host rejects a truncated frame header");
         ExpectProtocolFailure(new byte[] { 3, 0, 0, 0, (byte)'{' }, "protected host rejects a truncated frame body");
-        ExpectProtocolFailure(new byte[] { 2, 0, 0, 0, 0xc3, 0x28 }, "protected host rejects invalid UTF-8");
+        var badRead = ExpectProtocolFailure(new byte[] { 2, 0, 0, 0, 0xc3, 0x28 }, "protected host rejects invalid UTF-8");
+        Check(badRead.InnerException == null && badRead.Message == "The protected host message is not valid UTF-8.",
+            "protected host read error redacts invalid UTF-8 bytes");
+
+        using (var stream = new MemoryStream())
+        {
+            InvalidDataException badWrite = null;
+            try { ProtectedHostProtocol.WriteMessage(stream, "\ud800"); }
+            catch (InvalidDataException error) { badWrite = error; }
+            Check(badWrite != null, "protected host rejects invalid UTF-16 before writing UTF-8");
+            Check(badWrite.InnerException == null && badWrite.Message == "The protected host message cannot be encoded as UTF-8.",
+                "protected host write error redacts invalid UTF-16 characters");
+            Check(stream.Length == 0, "protected host writes no frame for invalid UTF-16");
+        }
+
         var oversizedWriteRejected = false;
         try
         {
@@ -748,15 +762,14 @@ internal static class SalesTests
         }
     }
 
-    private static void ExpectProtocolFailure(byte[] frame, string check)
+    private static InvalidDataException ExpectProtocolFailure(byte[] frame, string check)
     {
-        var rejected = false;
         try
         {
             using (var stream = new MemoryStream(frame)) ProtectedHostProtocol.ReadMessage(stream);
         }
-        catch (InvalidDataException) { rejected = true; }
-        Check(rejected, check);
+        catch (InvalidDataException error) { return error; }
+        throw new InvalidOperationException(check);
     }
 
     private static void TestActivationUI(string issuedCard, string folder)

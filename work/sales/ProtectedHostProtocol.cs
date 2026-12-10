@@ -34,9 +34,9 @@ internal static class ProtectedHostProtocol
         var payload = new byte[(int)length];
         ReadExactly(stream, payload, 0, payload.Length);
         try { return StrictUtf8.GetString(payload); }
-        catch (DecoderFallbackException error)
+        catch (DecoderFallbackException)
         {
-            throw new InvalidDataException("The protected host message is not valid UTF-8.", error);
+            throw new InvalidDataException("The protected host message is not valid UTF-8.");
         }
     }
 
@@ -50,18 +50,18 @@ internal static class ProtectedHostProtocol
 
         int byteCount;
         try { byteCount = StrictUtf8.GetByteCount(message); }
-        catch (EncoderFallbackException error)
+        catch (EncoderFallbackException)
         {
-            throw new InvalidDataException("The protected host message cannot be encoded as UTF-8.", error);
+            throw new InvalidDataException("The protected host message cannot be encoded as UTF-8.");
         }
         if (byteCount == 0 || byteCount > maximumLength)
             throw new InvalidDataException("The protected host message length is outside the allowed range.");
 
         byte[] payload;
         try { payload = StrictUtf8.GetBytes(message); }
-        catch (EncoderFallbackException error)
+        catch (EncoderFallbackException)
         {
-            throw new InvalidDataException("The protected host message cannot be encoded as UTF-8.", error);
+            throw new InvalidDataException("The protected host message cannot be encoded as UTF-8.");
         }
 
         var length = (uint)payload.Length;

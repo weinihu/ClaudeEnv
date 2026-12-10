@@ -302,6 +302,10 @@ internal static class ProtectionControlTests
             "host message rejects a trailing comma");
         Expect<InvalidDataException>(() => Invoke(parse, null, heartbeat.Replace("\"Heartbeat\"", "'Heartbeat'")),
             "host message rejects single-quoted JSON strings");
+        Expect<InvalidDataException>(() => Invoke(parse, null, heartbeat.Replace("Heartbeat", "\\u048\0eartbeat")),
+            "host message rejects a raw NUL as the fourth hexadecimal digit of a Unicode escape");
+        Check((string)ReadProperty(Invoke(parse, null, heartbeat.Replace("Heartbeat", "\\u0048eartbeat")), "Command") == "Heartbeat",
+            "host message accepts a Unicode escape with four ASCII hexadecimal digits");
         Expect<InvalidDataException>(() => Invoke(parse, null,
             json.Serialize(new { command = "Restart", runToken = token })),
             "host message rejects an unknown command");
