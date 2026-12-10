@@ -14,7 +14,7 @@ If a run is interrupted, use the recovery command printed by the harness:
 
 The recovery command requires elevation and accepts only a state file in the dedicated recovery directory with a validated temporary profile name and test path. It removes the temporary SID from the current loopback exemption list, deletes the temporary profile and files, and removes the recovery record. The harness never starts, stops, or modifies an unrelated proxy process.
 
-The hosted run `48442441782` verified the exact loopback TCP permit, blocked a second loopback TCP listener and direct IPv4/IPv6 TCP and UDP DNS, preserved unrelated host networking, and restored the interrupted-run state. The unique system DNS lookup returned `HostNotFound` while the raw UDP DNS probe was blocked. The harness counts a DNS response as a failure because the hostname may have reached the Windows DNS resolver outside the AppContainer package SID filters. Per-app DNS containment remains unresolved.
+The hosted run `48446567252` verified the exact loopback TCP permit, blocked a second loopback TCP listener and loopback UDP, blocked direct IPv4/IPv6 TCP and raw UDP DNS, preserved unrelated host networking, and restored the interrupted-run state. The unique system DNS lookup returned `HostNotFound` while the raw UDP DNS probe was blocked. The harness counts this response as a failure because Windows resolved the hostname through a system service outside the AppContainer package SID filters. Per-app DNS containment remains unresolved.
 
 This remains a feasibility proof. A successful GitHub hosted run does not establish local Windows 11 acceptance, customer workflow compatibility, persistent enforcement, or production protection.
 
