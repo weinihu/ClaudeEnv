@@ -68,7 +68,8 @@ internal static class ProtectionControlTests
                     "the kernel pipe PID identifies the child held by the fixture");
                 var userSid = identity.User.Value;
                 var logonSid = ReadLogonSid(identity);
-                var sessionId = child.SessionId;
+                int sessionId;
+                if (!ProcessIdToSessionId(child.Id, out sessionId)) throw new Win32Exception();
                 Console.WriteLine("PROTECTED_PIPE_FIXTURE_EVIDENCE=PASS");
 
                 var peerType = RequireType("ProtectionPipePeerIdentity");
@@ -342,6 +343,9 @@ internal static class ProtectionControlTests
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern int GetProcessId(IntPtr process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ProcessIdToSessionId(int processId, out int sessionId);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool GetTokenInformation(IntPtr token, int informationClass, IntPtr buffer, int bufferSize, out int size);
