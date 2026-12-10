@@ -214,6 +214,10 @@ try {
         }
     }
     if ($unexpectedNetworkEvidence) {
+        foreach ($eventSummary in $matchingEventSummaries) {
+            Add-StepSummary "- $eventSummary"
+            Write-Output $eventSummary
+        }
         throw "The DNS Client ETW trace recorded a network query, response, or unclassified completion for $queryName. Query statuses=[$($completedStatuses -join ',')]."
     }
 
