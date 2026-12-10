@@ -9,7 +9,7 @@ using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
-internal sealed class ManagedProcessJob : IDisposable
+internal sealed class ManagedProcessJob : IClaudeProcessLease
 {
     private const uint CreateSuspended = 0x00000004;
     private const uint CreateNewConsole = 0x00000010;
@@ -24,6 +24,9 @@ internal sealed class ManagedProcessJob : IDisposable
 
     private SafeFileHandle job;
     internal Process Process { get; private set; }
+    public int ProcessId { get { return Process.Id; } }
+    public bool HasExited { get { return Process.HasExited; } }
+    public int ExitCode { get { return Process.ExitCode; } }
 
     private ManagedProcessJob(SafeFileHandle job, Process process)
     {

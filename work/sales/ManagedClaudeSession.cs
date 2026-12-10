@@ -7,22 +7,22 @@ internal sealed class ManagedClaudeSession : IDisposable
     internal const string Completed = "Claude Code 会话已结束";
     private readonly object sync = new object();
     private readonly GuardedSession route;
-    private readonly ManagedProcessJob claude;
+    private readonly IClaudeProcessLease claude;
     private string status;
 
     internal string Status { get { lock (sync) return status; } }
     internal string Exit { get { return route.Exit; } }
     internal int ProxyPort { get { return route.Port; } }
 
-    private ManagedClaudeSession(GuardedSession route, ManagedProcessJob claude)
+    private ManagedClaudeSession(GuardedSession route, IClaudeProcessLease claude)
     {
         this.route = route;
         this.claude = claude;
     }
 
-    internal static ManagedClaudeSession Start(GuardedSession route, Func<int, Action<Action>, ManagedProcessJob> launch)
+    internal static ManagedClaudeSession Start(GuardedSession route, Func<int, Action<Action>, IClaudeProcessLease> launch)
     {
-        ManagedProcessJob claude = null;
+        IClaudeProcessLease claude = null;
         try
         {
             if (route.Failure != null) throw new IOException(route.Failure);
@@ -52,7 +52,7 @@ internal sealed class ManagedClaudeSession : IDisposable
                 lock (sync)
                 {
                     if (status != null) return;
-                    if (!claude.Process.HasExited) continue;
+                    if (!claude.HasExited) continue;
                 }
                 Stop(Completed);
                 return;

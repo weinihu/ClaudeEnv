@@ -44,6 +44,11 @@ internal static class SalesTests
     private static void Run(string[] args)
     {
         if (ManagedClaudeSessionTests.RunFixture(args)) return;
+        if (args.Length == 1 && args[0] == "--protected-host-protocol")
+        {
+            TestProtectedHostProtocol();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--windows-registry-proxy-environment")
         {
             TestWindowsRegistryProxyEnvironment();
@@ -108,6 +113,54 @@ internal static class SalesTests
             Check(matches, "static proxy returns the expected exit on both endpoints");
         }
         Console.WriteLine("Commercial client checks passed.");
+    }
+
+    private static void TestProtectedHostProtocol()
+    {
+        foreach (var message in new[] {
+            "{\"command\":\"Start\",\"runToken\":\"fixture\"}",
+            "{\"command\":\"Prepared\",\"processId\":42}",
+            "{\"command\":\"Resume\"}",
+            "{\"command\":\"Running\",\"processId\":42}",
+            "{\"command\":\"Stop\"}",
+            "{\"command\":\"Start\",\"workingDirectory\":\"项目\"}"
+        })
+        {
+            using (var stream = new MemoryStream())
+            {
+                ProtectedHostProtocol.WriteMessage(stream, message);
+                stream.Position = 0;
+                Check(ProtectedHostProtocol.ReadMessage(stream) == message, "protected host pipe message round-trips exactly");
+            }
+        }
+
+        using (var empty = new MemoryStream())
+            Check(ProtectedHostProtocol.ReadMessage(empty) == null, "protected host recognizes clean pipe closure between messages");
+
+        ExpectProtocolFailure(new byte[] { 0, 0, 0, 0 }, "protected host rejects an empty framed message");
+        ExpectProtocolFailure(new byte[] { 1, 0, 1, 0 }, "protected host rejects a message above the size limit");
+        ExpectProtocolFailure(new byte[] { 1, 0 }, "protected host rejects a truncated frame header");
+        ExpectProtocolFailure(new byte[] { 3, 0, 0, 0, (byte)'{' }, "protected host rejects a truncated frame body");
+        ExpectProtocolFailure(new byte[] { 2, 0, 0, 0, 0xc3, 0x28 }, "protected host rejects invalid UTF-8");
+        var oversizedWriteRejected = false;
+        try
+        {
+            using (var stream = new MemoryStream()) ProtectedHostProtocol.WriteMessage(stream, new string('x', 10000), 64);
+        }
+        catch (InvalidDataException) { oversizedWriteRejected = true; }
+        Check(oversizedWriteRejected, "protected host rejects an oversized outgoing message");
+        Console.WriteLine("PROTECTED_HOST_PROTOCOL=PASS");
+    }
+
+    private static void ExpectProtocolFailure(byte[] frame, string check)
+    {
+        var rejected = false;
+        try
+        {
+            using (var stream = new MemoryStream(frame)) ProtectedHostProtocol.ReadMessage(stream);
+        }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected, check);
     }
 
     private static void TestActivationUI(string issuedCard, string folder)
