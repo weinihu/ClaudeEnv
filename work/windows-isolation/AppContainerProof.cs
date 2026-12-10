@@ -22,8 +22,9 @@ internal static class AppContainerProof
     private const uint RpcCAuthnWinnt = 10;
     private const uint FwpmSessionFlagDynamic = 1;
     private const uint FwpmFilterFlagClearActionRight = 0x00000008;
-    private const uint FwpActionBlock = 0x00000001;
-    private const uint FwpActionPermit = 0x00001002;
+    private const uint FwpActionFlagTerminating = 0x00001000;
+    private const uint FwpActionBlock = 0x00000001 | FwpActionFlagTerminating;
+    private const uint FwpActionPermit = 0x00000002 | FwpActionFlagTerminating;
     private const uint FwpMatchEqual = 0;
     private const uint FwpUint8 = 1;
     private const uint FwpUint16 = 2;
@@ -273,7 +274,8 @@ internal static class AppContainerProof
             throw new InvalidOperationException("The x64 native interop layouts do not match the WFP and Job Object definitions.");
 
         var plan = BuildPolicyPlan();
-        if (plan.Count != 3 || plan.FindAll(item => item.Permit).Count != 1 ||
+        if (FwpActionBlock != 0x00001001 || FwpActionPermit != 0x00001002 ||
+            plan.Count != 3 || plan.FindAll(item => item.Permit).Count != 1 ||
             plan.FindAll(item => !item.Permit).Count != 2 ||
             plan.Find(item => item.Permit).Conditions.Length != 4 ||
             !plan.Find(item => item.Permit).IsHardAction ||
