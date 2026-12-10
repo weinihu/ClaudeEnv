@@ -51,7 +51,7 @@ internal sealed class ProtectionServiceRegistration
     internal bool Matches(ProtectionServicePackage package)
     {
         return String.Equals(ServiceName, package.ServiceName, StringComparison.OrdinalIgnoreCase) &&
-            String.Equals(ImagePath, package.ImagePath, StringComparison.OrdinalIgnoreCase) &&
+            String.Equals(ImagePath, package.ImagePath, StringComparison.Ordinal) &&
             String.Equals(AccountName, ProtectionServicePackage.Account, StringComparison.OrdinalIgnoreCase) &&
             String.Equals(StartType, ProtectionServicePackage.StartMode, StringComparison.OrdinalIgnoreCase) &&
             String.Equals(ImageSha256, package.Sha256, StringComparison.OrdinalIgnoreCase);
@@ -72,6 +72,8 @@ internal interface IProtectionServiceFileStore
 {
     byte[] Read(string path);
     void WriteAtomic(string path, byte[] bytes);
+    void RecordPendingCleanup(string path);
+    bool HasPendingCleanup(string path);
     void DeleteOwnedFile(string path);
 }
 
@@ -98,7 +100,11 @@ internal static class ProtectionServiceInstaller
         }
 
         if (image != null)
-            throw new InvalidOperationException("A file already occupies the protection service image path without a matching registration.");
+        {
+            if (!package.MatchesImage(image) || !files.HasPendingCleanup(package.ImagePath))
+                throw new InvalidOperationException("A file already occupies the protection service image path without a matching registration.");
+            files.DeleteOwnedFile(package.ImagePath);
+        }
         if (request.Action == ProtectionServiceInstallRequest.Install)
             Install(package, serviceOperations, files);
     }
@@ -142,6 +148,7 @@ internal static class ProtectionServiceInstaller
     private static void Remove(ProtectionServicePackage package, IProtectionServiceOperations services,
         IProtectionServiceFileStore files, ProtectionServiceRegistration registration)
     {
+        files.RecordPendingCleanup(package.ImagePath);
         if (registration.Running)
             services.Stop(package.ServiceName);
         services.Remove(package.ServiceName);

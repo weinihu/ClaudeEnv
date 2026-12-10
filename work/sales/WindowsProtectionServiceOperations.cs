@@ -32,7 +32,7 @@ internal sealed class WindowsProtectionServiceOperations : IProtectionServiceOpe
         {
             if (service == null) return null;
             var registration = ReadRegistration(service);
-            var imageHash = String.Equals(registration.ImagePath, package.ImagePath, StringComparison.OrdinalIgnoreCase)
+            var imageHash = String.Equals(registration.ImagePath, package.ImagePath, StringComparison.Ordinal)
                 ? HashInstalledImage() : null;
             return new ProtectionServiceRegistration(serviceName, registration.ImagePath, registration.AccountName,
                 registration.StartType, imageHash, registration.Running);
@@ -115,10 +115,7 @@ internal sealed class WindowsProtectionServiceOperations : IProtectionServiceOpe
                 throw NativeError("Read the protection service configuration");
             var config = (ServiceConfig)Marshal.PtrToStructure(buffer, typeof(ServiceConfig));
             var command = Marshal.PtrToStringUni(config.BinaryPath);
-            var path = String.Equals(command, QuotedPath, StringComparison.OrdinalIgnoreCase) ? package.ImagePath : command;
-            // An unquoted command with a space is ambiguous to the SCM.
-            if (String.Equals(command, package.ImagePath, StringComparison.OrdinalIgnoreCase) && package.ImagePath.Contains(" "))
-                path = null;
+            var path = MatchesImageCommand(command, package.ImagePath) ? package.ImagePath : null;
             return new ProtectionServiceRegistration(package.ServiceName, path, Marshal.PtrToStringUni(config.Account),
                 config.Type == OwnProcess && config.Start == AutoStart ? ProtectionServicePackage.StartMode : null,
                 package.Sha256, ReadStatus(service).CurrentState != Stopped);
@@ -127,6 +124,11 @@ internal sealed class WindowsProtectionServiceOperations : IProtectionServiceOpe
         {
             Marshal.FreeHGlobal(buffer);
         }
+    }
+
+    internal static bool MatchesImageCommand(string command, string imagePath)
+    {
+        return String.Equals(command, "\"" + imagePath + "\"", StringComparison.Ordinal);
     }
 
     private string HashInstalledImage()
