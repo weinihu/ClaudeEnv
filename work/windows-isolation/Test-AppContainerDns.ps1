@@ -126,12 +126,25 @@ try {
     $reportedProcessEvents = 0
     $foreignProcessEvents = 0
     $networkQueryObservationCount = 0
+    $matchingEventSummaries = @()
     foreach ($eventRecord in $matchingEvents) {
         $eventIdNode = $eventRecord.SelectSingleNode("./*[local-name()='System']/*[local-name()='EventID']")
         $executionNode = $eventRecord.SelectSingleNode("./*[local-name()='System']/*[local-name()='Execution']")
         $eventId = if ($eventIdNode) { [int]$eventIdNode.InnerText } else { 0 }
         $eventProcessId = if ($executionNode) { $executionNode.GetAttribute('ProcessID') } else { '' }
-        if ($eventProcessId -eq $clientProcessId) {
+        $clientProcessIdField = $eventRecord.SelectSingleNode("./*[local-name()='EventData']/*[local-name()='Data'][@Name='ClientPID']")
+        $eventClientProcessId = if ($clientProcessIdField) { $clientProcessIdField.InnerText.Trim() } else { '' }
+        $clientProcessIdPresent = $null -ne $clientProcessIdField
+        $executionProcessMatches = $eventProcessId -eq $clientProcessIdText
+        $clientProcessMatches = $eventClientProcessId -eq $clientProcessIdText
+        $fieldsForReview = @(
+            $eventRecord.SelectNodes("./*[local-name()='EventData']/*[local-name()='Data']") |
+                Where-Object { $_.GetAttribute('Name') -in @('ClientPID', 'QueryType', 'QueryStatus', 'IsNetworkQuery') } |
+                ForEach-Object { "$($_.GetAttribute('Name'))=$($_.InnerText.Trim())" }
+        )
+        $matchingEventSummaries += "Event $eventId execution PID=$eventProcessId client PID=$eventClientProcessId $($fieldsForReview -join ' ')"
+        if (($clientProcessIdPresent -and $clientProcessMatches) -or
+            (!$clientProcessIdPresent -and $executionProcessMatches)) {
             $reportedProcessEvents++
         }
         else {
@@ -181,11 +194,12 @@ try {
     if ($initiatedCounts.Count -eq 0 -or $completedCounts.Count -eq 0) {
         throw "The ETW trace did not include both DNS query initiation and completion events for $queryName."
     }
-    if ($reportedProcessEvents -eq 0) {
-        throw "The DNS Client ETW events for $queryName did not carry the reported AppContainer process ID $clientProcessId."
-    }
-    if ($foreignProcessEvents -ne 0) {
-        throw "The DNS Client ETW trace contains matching query events outside the AppContainer process ID $clientProcessId."
+    if ($foreignProcessEvents -ne 0 -or $reportedProcessEvents -eq 0) {
+        foreach ($eventSummary in $matchingEventSummaries) {
+            Add-StepSummary "- $eventSummary"
+            Write-Output $eventSummary
+        }
+        throw "The DNS Client ETW trace contains matching query events without an unambiguous AppContainer caller PID $clientProcessId."
     }
     $initiatedQueryCount = ($initiatedCounts.Values | Measure-Object -Sum).Sum
     if ($networkQueryObservationCount -ne $initiatedQueryCount) {
