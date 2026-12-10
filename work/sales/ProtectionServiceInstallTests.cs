@@ -97,12 +97,15 @@ internal static class ProtectionServiceInstallTests
             Assert(scm.Calls.Count == 0 && files.Calls.Count == 0, "invalid package caused side effects");
 
             var install = parse.Invoke(null, new object[] { new[] { "install-protection-service" } });
+            order.Clear();
             execute.Invoke(null, new[] { install, package, scmProxy, fileProxy });
+            AssertOrder(order, "Query", "Read", "WriteAtomic", "Install", "Start");
             Assert(BytesEqual(bytes, files.GetFile(path)), "installed bytes differ from package bytes");
             var installed = scm.GetService("ClaudeProtectionFixture");
             Assert(installed != null && (string)Property(installed, "ImagePath") == path && (string)Property(installed, "AccountName") == "LocalSystem" && (string)Property(installed, "StartType") == "Automatic", "registration identity or settings differ");
             var callsAfterInstall = scm.Calls.Count + files.Calls.Count; order.Clear();
             execute.Invoke(null, new[] { install, package, scmProxy, fileProxy });
+            AssertOrder(order, "Query", "Read");
             Assert(callsAfterInstall == scm.Calls.Count + files.Calls.Count, "repeat install mutated matching service or image");
 
             foreach (var conflict in new[] { Registration(registrationType, "ClaudeProtectionFixture", path + ".other", "LocalSystem", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "Other", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "LocalSystem", "Automatic", Hash(new byte[] { 3 }), false) })
@@ -123,17 +126,20 @@ internal static class ProtectionServiceInstallTests
             scm.SeedService("OtherFixture", Registration(registrationType, "OtherFixture", unrelatedPath, "LocalSystem", "Automatic", Hash(new byte[] { 8 }), true));
             files.SeedFile(path, new byte[] { 0 });
             var remove = parse.Invoke(null, new object[] { new[] { "remove-protection-service" } });
-            var beforeRestore = scm.Calls.Count + files.Calls.Count;
+            var beforeRestore = scm.Mutations + files.Mutations; order.Clear();
             ExpectFailure(delegate { execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy }); }, typeof(InvalidOperationException), "installed digest mismatch accepted on restore");
-            Assert(beforeRestore == scm.Calls.Count + files.Calls.Count, "hash mismatch reached stop/remove/delete");
+            Assert(beforeRestore == scm.Mutations + files.Mutations && String.Join(",", order.ToArray()) == "Query,Read", "hash mismatch reached mutation operations");
             files.SeedFile(path, bytes);
             var wrongIdentity = Registration(registrationType, "ClaudeProtectionFixture", path + ".different", "LocalSystem", "Automatic", hash, true);
             scm.SeedService("ClaudeProtectionFixture", wrongIdentity);
             var wrongIdentityMutations = scm.Mutations + files.Mutations;
+            order.Clear();
             ExpectFailure(delegate { execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy }); }, typeof(InvalidOperationException), "mismatched restore registration accepted");
-            Assert(wrongIdentityMutations == scm.Mutations + files.Mutations && Object.ReferenceEquals(wrongIdentity, scm.GetService("ClaudeProtectionFixture")) && BytesEqual(bytes, files.GetFile(path)), "mismatched restore registration changed state");
+            Assert(wrongIdentityMutations == scm.Mutations + files.Mutations && String.Join(",", order.ToArray()) == "Query,Read" && Object.ReferenceEquals(wrongIdentity, scm.GetService("ClaudeProtectionFixture")) && BytesEqual(bytes, files.GetFile(path)), "mismatched restore registration changed state");
             scm.SeedService("ClaudeProtectionFixture", installed);
+            order.Clear();
             execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy });
+            AssertOrder(order, "Query", "Read", "Stop", "Remove", "DeleteOwnedFile");
             Assert(scm.GetService("ClaudeProtectionFixture") == null && files.GetFile(path) == null, "matching service or image survived restore");
             Assert(scm.GetService("OtherFixture") != null && BytesEqual(new byte[] { 8 }, files.GetFile(unrelatedPath)), "unrelated fixture was removed");
         }
