@@ -10,6 +10,8 @@ param(
     [int]$DemoPort = 9356,
     [string]$Output = (Join-Path $PSScriptRoot 'NetworkSettings-Claude-Sales.exe'),
     [string]$TestsOutput,
+    [string]$ProtectionSetupOutput,
+    [string]$ProtectionPublisherThumbprint,
     [switch]$PrivateRuntimePreview
 )
 $ErrorActionPreference = 'Stop'
@@ -28,7 +30,50 @@ $lib = Join-Path $root 'lib'
 if (!(Test-Path $lib)) { $lib = Split-Path -Parent $root }
 $logo = Join-Path $lib 'NetworkSettings-logo.png'
 $originFile = $null
+$protectionStaging = $null
 try {
+    $protectionSources = @("$root\ProtectionServicePackage.cs", "$root\ProtectionServiceInstaller.cs",
+        "$root\ProtectionServiceFileStore.cs", "$root\WindowsProtectionServiceOperations.cs")
+    if ($ProtectionSetupOutput) {
+        $service = Join-Path $root 'runtime\ClaudeEnvProtection.exe'
+        $serviceDigest = Join-Path $root 'runtime\ClaudeEnvProtection.sha256'
+        if (!(Test-Path -LiteralPath $service -PathType Leaf) -or !(Test-Path -LiteralPath $serviceDigest -PathType Leaf)) {
+            throw 'The signed ClaudeEnv protection service package is unavailable. Build and package the signed service before running setup.'
+        }
+        if ($ProtectionPublisherThumbprint -notmatch '\A[0-9a-fA-F]{40}\z') {
+            throw 'Supply the expected Authenticode publisher certificate thumbprint with -ProtectionPublisherThumbprint.'
+        }
+        $protectionStaging = Join-Path ([IO.Path]::GetTempPath()) ('claudeenv-protection-' + [Guid]::NewGuid().ToString('N'))
+        $stagedService = Join-Path $protectionStaging 'ClaudeEnvProtection.exe'
+        $stagedDigest = Join-Path $protectionStaging 'ClaudeEnvProtection.sha256'
+        $stagedSetup = Join-Path $protectionStaging 'ClaudeEnvProtectionSetup.exe'
+        New-Item -ItemType Directory -Path $protectionStaging | Out-Null
+        Copy-Item -LiteralPath $service -Destination $stagedService
+        Copy-Item -LiteralPath $serviceDigest -Destination $stagedDigest
+        $signature = Get-AuthenticodeSignature -LiteralPath $stagedService
+        if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+            $signature.SignerCertificate.Thumbprint -ne $ProtectionPublisherThumbprint) {
+            throw 'The protection service requires a valid embedded Authenticode signature from the expected publisher.'
+        }
+        $digest = [IO.File]::ReadAllText($stagedDigest).Trim()
+        if ($digest -notmatch '\A[0-9a-fA-F]{64}\z' -or (Get-FileHash -LiteralPath $stagedService -Algorithm SHA256).Hash -ne $digest) {
+            throw 'The protection service image SHA-256 does not match the package manifest.'
+        }
+        $publisher = Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
+            Where-Object { $_.Thumbprint -eq $ProtectionPublisherThumbprint -and $_.HasPrivateKey } |
+            Select-Object -First 1
+        if (!$publisher) { throw 'The expected publisher certificate with private key is required to sign the protection setup helper.' }
+        & $compiler /nologo /codepage:65001 /optimize+ /platform:x64 /target:exe /main:ProtectionServiceSetup "/out:$stagedSetup" @protectionSources "$root\ProtectionServiceSetup.cs" "/resource:$stagedService,protection-service.exe" "/resource:$stagedDigest,protection-service.sha256"
+        if ($LASTEXITCODE -ne 0) { throw 'Protection setup helper compilation failed.' }
+        Set-AuthenticodeSignature -FilePath $stagedSetup -Certificate $publisher -HashAlgorithm SHA256 | Out-Null
+        $setupSignature = Get-AuthenticodeSignature -LiteralPath $stagedSetup
+        if ($setupSignature.Status -ne 'Valid' -or $setupSignature.SignatureType -ne 'Authenticode' -or
+            $setupSignature.SignerCertificate.Thumbprint -ne $ProtectionPublisherThumbprint) {
+            throw 'The protection setup helper requires a valid embedded Authenticode signature from the expected publisher.'
+        }
+        Copy-Item -LiteralPath $stagedSetup -Destination $ProtectionSetupOutput
+    }
+
     $shared = @('/nologo', '/codepage:65001', '/optimize+', '/r:System.Web.Extensions.dll',
         '/r:System.Security.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Management.dll', '/r:System.IO.Compression.dll', '/r:Microsoft.VisualBasic.dll', "/r:$lib\YamlDotNet.dll",
         "/resource:$lib\YamlDotNet.dll,YamlDotNet.dll",
@@ -57,6 +102,7 @@ try {
         "$root\ProtectionPipeServer.cs", "$root\ProtectionPipePeerIdentity.cs", "$root\ProtectionPipeAuthenticator.cs",
         "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs",
         "$lib\Mihomo.cs", "$lib\ProxyChain.cs", "$lib\SecureDnsProxy.cs", "$lib\BrowserSettings.cs")
+    $sources += $protectionSources
     & $compiler @shared /target:winexe "/out:$Output" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Client compilation failed.' }
     if ($TestsOutput) {
@@ -72,5 +118,9 @@ try {
     }
 } finally {
     if ($originFile) { Remove-Item -LiteralPath $originFile -ErrorAction SilentlyContinue }
+    if ($protectionStaging) {
+        Remove-Item -LiteralPath $stagedService,$stagedDigest,$stagedSetup -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $protectionStaging -ErrorAction SilentlyContinue
+    }
 }
 Get-Item -LiteralPath $Output

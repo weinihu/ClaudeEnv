@@ -15,6 +15,8 @@ internal static class ProtectionServiceInstallTests
         internal readonly List<string> Calls = new List<string>();
         internal int Mutations;
         internal List<string> Order;
+        internal string FailBefore;
+        internal string FailAfter;
         internal RuntimeFake(Type interfaceType, List<string> order) : base(interfaceType) { Order = order; }
         internal void SeedFile(string path, byte[] bytes) { files[path] = (byte[])bytes.Clone(); }
         internal byte[] GetFile(string path) { byte[] b; return files.TryGetValue(path, out b) ? (byte[])b.Clone() : null; }
@@ -27,6 +29,8 @@ internal static class ProtectionServiceInstallTests
             object result = null;
             Calls.Add(call.MethodName);
             Order.Add(call.MethodName);
+            if (call.MethodName == FailBefore)
+                return new ReturnMessage(new IOException("Injected " + call.MethodName + " failure."), call);
             if (call.MethodName == "Query") result = GetService((string)args[0]);
             else if (call.MethodName == "Install")
             {
@@ -43,6 +47,8 @@ internal static class ProtectionServiceInstallTests
             else if (call.MethodName == "WriteAtomic") { files[(string)args[0]] = (byte[])((byte[])args[1]).Clone(); Mutations++; }
             else if (call.MethodName == "DeleteOwnedFile") { files.Remove((string)args[0]); Mutations++; }
             else throw new MissingMethodException("Unexpected fake interface call: " + call.MethodName);
+            if (call.MethodName == FailAfter)
+                return new ReturnMessage(new IOException("Injected " + call.MethodName + " failure."), call);
             return new ReturnMessage(result, null, 0, call.LogicalCallContext, call);
         }
     }
@@ -103,10 +109,10 @@ internal static class ProtectionServiceInstallTests
             Assert(BytesEqual(bytes, files.GetFile(path)), "installed bytes differ from package bytes");
             var installed = scm.GetService("ClaudeProtectionFixture");
             Assert(installed != null && (string)Property(installed, "ImagePath") == path && (string)Property(installed, "AccountName") == "LocalSystem" && (string)Property(installed, "StartType") == "Automatic", "registration identity or settings differ");
-            var callsAfterInstall = scm.Calls.Count + files.Calls.Count; order.Clear();
+            var mutationsAfterInstall = scm.Mutations + files.Mutations; order.Clear();
             execute.Invoke(null, new[] { install, package, scmProxy, fileProxy });
             AssertOrder(order, "Query", "Read");
-            Assert(callsAfterInstall == scm.Calls.Count + files.Calls.Count, "repeat install mutated matching service or image");
+            Assert(mutationsAfterInstall == scm.Mutations + files.Mutations, "repeat install mutated matching service or image");
 
             foreach (var conflict in new[] { Registration(registrationType, "ClaudeProtectionFixture", path + ".other", "LocalSystem", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "Other", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "LocalSystem", "Automatic", Hash(new byte[] { 3 }), false) })
             {
@@ -142,6 +148,37 @@ internal static class ProtectionServiceInstallTests
             AssertOrder(order, "Query", "Read", "Stop", "Remove", "DeleteOwnedFile");
             Assert(scm.GetService("ClaudeProtectionFixture") == null && files.GetFile(path) == null, "matching service or image survived restore");
             Assert(scm.GetService("OtherFixture") != null && BytesEqual(new byte[] { 8 }, files.GetFile(unrelatedPath)), "unrelated fixture was removed");
+
+            order.Clear();
+            execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy });
+            AssertOrder(order, "Query", "Read");
+            files.SeedFile(path, bytes);
+            foreach (var request in new[] { install, remove })
+            {
+                order.Clear();
+                ExpectFailure(delegate { execute.Invoke(null, new[] { request, package, scmProxy, fileProxy }); }, typeof(InvalidOperationException), "orphan image accepted");
+                AssertOrder(order, "Query", "Read");
+                Assert(BytesEqual(bytes, files.GetFile(path)), "orphan image changed");
+            }
+            scm.SeedService("ClaudeProtectionFixture", Registration(installed, false));
+            order.Clear();
+            execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy });
+            AssertOrder(order, "Query", "Read", "Remove", "DeleteOwnedFile");
+
+            scm.FailBefore = "Install";
+            order.Clear();
+            ExpectFailure(delegate { execute.Invoke(null, new[] { install, package, scmProxy, fileProxy }); }, typeof(IOException), "install failure was swallowed");
+            Assert(!order.Contains("Stop") && !order.Contains("Remove"), "failed create attempted to remove a service");
+            Assert(scm.GetService("ClaudeProtectionFixture") == null && files.GetFile(path) == null, "failed create left staged state behind");
+            scm.FailBefore = null;
+
+            scm.FailAfter = "Start";
+            order.Clear();
+            ExpectFailure(delegate { execute.Invoke(null, new[] { install, package, scmProxy, fileProxy }); }, typeof(IOException), "start failure was swallowed");
+            Assert(order.IndexOf("Stop") > order.IndexOf("Start") && order.IndexOf("Remove") > order.IndexOf("Stop") &&
+                order.IndexOf("DeleteOwnedFile") > order.IndexOf("Remove"), "failed start cleanup did not stop and remove the service before deleting the image");
+            Assert(scm.GetService("ClaudeProtectionFixture") == null && files.GetFile(path) == null, "failed start left installed state behind");
+            Assert(scm.GetService("OtherFixture") != null && BytesEqual(new byte[] { 8 }, files.GetFile(unrelatedPath)), "install rollback removed unrelated fixture state");
         }
         finally { Directory.Delete(root, true); }
     }
