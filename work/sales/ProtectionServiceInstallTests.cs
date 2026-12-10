@@ -13,6 +13,7 @@ internal static class ProtectionServiceInstallTests
         private readonly Dictionary<string, object> registrations = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         internal readonly List<string> Calls = new List<string>();
+        internal int Mutations;
         internal RuntimeFake(Type interfaceType) : base(interfaceType) { }
         internal void SeedFile(string path, byte[] bytes) { files[path] = (byte[])bytes.Clone(); }
         internal byte[] GetFile(string path) { byte[] b; return files.TryGetValue(path, out b) ? (byte[])b.Clone() : null; }
@@ -27,17 +28,19 @@ internal static class ProtectionServiceInstallTests
             if (call.MethodName == "Query") result = GetService((string)args[0]);
             else if (call.MethodName == "Install")
             {
-                var r = args[0]; registrations[(string)Property(r, "ServiceName")] = r;
+                var r = args[0]; registrations[(string)Property(r, "ServiceName")] = r; Mutations++;
             }
             else if (call.MethodName == "Start" || call.MethodName == "Stop")
             {
                 var name = (string)args[0]; var old = GetService(name);
                 if (old != null) registrations[name] = Registration(old, call.MethodName == "Start");
+                if (old != null) Mutations++;
             }
-            else if (call.MethodName == "Remove") registrations.Remove((string)args[0]);
+            else if (call.MethodName == "Remove") { registrations.Remove((string)args[0]); Mutations++; }
             else if (call.MethodName == "Read") result = GetFile((string)args[0]);
-            else if (call.MethodName == "WriteAtomic") files[(string)args[0]] = (byte[])((byte[])args[1]).Clone();
-            else if (call.MethodName == "DeleteOwnedFile") files.Remove((string)args[0]);
+            else if (call.MethodName == "WriteAtomic") { files[(string)args[0]] = (byte[])((byte[])args[1]).Clone(); Mutations++; }
+            else if (call.MethodName == "DeleteOwnedFile") { files.Remove((string)args[0]); Mutations++; }
+            else throw new MissingMethodException("Unexpected fake interface call: " + call.MethodName);
             return new ReturnMessage(result, null, 0, call.LogicalCallContext, call);
         }
     }
@@ -97,14 +100,19 @@ internal static class ProtectionServiceInstallTests
             execute.Invoke(null, new[] { install, package, scmProxy, fileProxy });
             Assert(callsAfterInstall == scm.Calls.Count + files.Calls.Count, "repeat install mutated matching service or image");
 
-            foreach (var conflict in new[] { Registration(registrationType, "ClaudeProtectionFixture", path + ".other", "LocalSystem", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "Other", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "LocalSystem", "Automatic", Hash(new byte[] { 3 }), false) })
+            foreach (var conflict in new[] { Registration(registrationType, "ClaudeProtectionFixture", path + ".other", "LocalSystem", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "Other", "Automatic", hash, false) })
             {
                 scm.SeedService("ClaudeProtectionFixture", conflict); files.SeedFile(path, bytes);
-                var before = scm.Calls.Count + files.Calls.Count;
-                ExpectFailure(delegate { execute.Invoke(null, new[] { install, package, scmProxy, fileProxy }); }, "conflicting registration accepted");
-                Assert(before == scm.Calls.Count + files.Calls.Count && Object.ReferenceEquals(conflict, scm.GetService("ClaudeProtectionFixture")), "conflict changed existing state");
+                var before = scm.Mutations + files.Mutations;
+                ExpectFailure(delegate { execute.Invoke(null, new[] { install, package, scmProxy, fileProxy }); }, typeof(InvalidOperationException), "conflicting registration accepted");
+                Assert(before == scm.Mutations + files.Mutations && Object.ReferenceEquals(conflict, scm.GetService("ClaudeProtectionFixture")), "conflict changed existing state");
                 scm.SeedService("ClaudeProtectionFixture", installed);
             }
+
+            scm.SeedService("ClaudeProtectionFixture", installed); files.SeedFile(path, new byte[] { 3 });
+            var badImageMutations = scm.Mutations + files.Mutations;
+            ExpectFailure(delegate { execute.Invoke(null, new[] { install, package, scmProxy, fileProxy }); }, typeof(InvalidOperationException), "mismatched installed image accepted");
+            Assert(badImageMutations == scm.Mutations + files.Mutations && Object.ReferenceEquals(installed, scm.GetService("ClaudeProtectionFixture")) && BytesEqual(new byte[] { 3 }, files.GetFile(path)), "mismatched installed image was changed");
 
             var unrelatedPath = Path.Combine(root, "other.exe"); files.SeedFile(unrelatedPath, new byte[] { 8 });
             scm.SeedService("OtherFixture", Registration(registrationType, "OtherFixture", unrelatedPath, "LocalSystem", "Automatic", Hash(new byte[] { 8 }), true));
@@ -114,6 +122,12 @@ internal static class ProtectionServiceInstallTests
             ExpectFailure(delegate { execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy }); }, "installed digest mismatch accepted on restore");
             Assert(beforeRestore == scm.Calls.Count + files.Calls.Count, "hash mismatch reached stop/remove/delete");
             files.SeedFile(path, bytes);
+            var wrongIdentity = Registration(registrationType, "ClaudeProtectionFixture", path + ".different", "LocalSystem", "Automatic", hash, true);
+            scm.SeedService("ClaudeProtectionFixture", wrongIdentity);
+            var wrongIdentityMutations = scm.Mutations + files.Mutations;
+            ExpectFailure(delegate { execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy }); }, typeof(InvalidOperationException), "mismatched restore registration accepted");
+            Assert(wrongIdentityMutations == scm.Mutations + files.Mutations && Object.ReferenceEquals(wrongIdentity, scm.GetService("ClaudeProtectionFixture")) && BytesEqual(bytes, files.GetFile(path)), "mismatched restore registration changed state");
+            scm.SeedService("ClaudeProtectionFixture", installed);
             execute.Invoke(null, new[] { remove, package, scmProxy, fileProxy });
             Assert(scm.GetService("ClaudeProtectionFixture") == null && files.GetFile(path) == null, "matching service or image survived restore");
             Assert(scm.GetService("OtherFixture") != null && BytesEqual(new byte[] { 8 }, files.GetFile(unrelatedPath)), "unrelated fixture was removed");
@@ -127,9 +141,15 @@ internal static class ProtectionServiceInstallTests
     { return Registration(old.GetType(), (string)Property(old, "ServiceName"), (string)Property(old, "ImagePath"), (string)Property(old, "AccountName"), (string)Property(old, "StartType"), (string)Property(old, "ImageSha256"), running); }
     private static object Property(object target, string name) { return target.GetType().GetProperty(name).GetValue(target, null); }
     private static void ExpectExecute(MethodInfo execute, MethodInfo parse, Type packageType, object package, object scm, object files, string action, string message)
-    { var req = parse.Invoke(null, new object[] { new[] { action } }); ExpectFailure(delegate { execute.Invoke(null, new[] { req, package, scm, files }); }, message); }
-    private static void ExpectFailure(Action action, string message)
-    { try { action(); } catch (TargetInvocationException) { return; } catch (InvalidDataException) { return; } throw new InvalidOperationException(message); }
+    { var req = parse.Invoke(null, new object[] { new[] { action } }); ExpectFailure(delegate { execute.Invoke(null, new[] { req, package, scm, files }); }, typeof(InvalidDataException), message); }
+    private static void ExpectFailure(Action action, string message) { ExpectFailure(action, typeof(InvalidDataException), message); }
+    private static void ExpectFailure(Action action, Type expected, string message)
+    {
+        try { action(); }
+        catch (TargetInvocationException error) { if (expected.IsInstanceOfType(error.InnerException)) return; throw new InvalidOperationException(message + ": wrong inner exception " + (error.InnerException == null ? "null" : error.InnerException.GetType().FullName)); }
+        catch (Exception error) { if (expected.IsInstanceOfType(error)) return; throw new InvalidOperationException(message + ": wrong exception " + error.GetType().FullName); }
+        throw new InvalidOperationException(message);
+    }
     private static string Hash(byte[] bytes) { using (var sha = SHA256.Create()) { var b = sha.ComputeHash(bytes); return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant(); } }
     private static bool BytesEqual(byte[] a, byte[] b) { if (a == null || b == null || a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }
     private static void Assert(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }

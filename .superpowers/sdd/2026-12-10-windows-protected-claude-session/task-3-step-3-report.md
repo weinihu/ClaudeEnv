@@ -34,3 +34,16 @@ The full contract cases cannot exercise production behavior until `ProtectionSer
 
 The fixture now late-binds the exact Step 4 API contract. It creates runtime proxies for the two interfaces, records and mutates fake service/file state, and encodes parser rejection, invalid package/path/hash rejection, valid install settings and bytes, idempotence, conflicting registrations, restore hash refusal, and preservation of unrelated fixture data. The focused run still reaches the intended first missing API assertion. The build succeeded after fixing one compile-time cast in the proxy.
 
+
+## Review fixes and recheck
+
+Added typed exception assertions that unwrap reflection exceptions. Parser/package/path/hash validation expects InvalidDataException and service/image conflicts expect InvalidOperationException. Fake proxies now reject unknown interface methods. Added explicit mismatched installed-image and mismatched restore-identity cases with mutation counters and preserved state checks. Build succeeded. Focused executable RED remains at the first missing production type:
+
+`	ext
+System.InvalidOperationException: Production API missing: ProtectionServiceInstallRequest
+   在 ProtectionServiceInstallTests.Run()
+   在 SalesTests.Run(String[] args)
+   在 SalesTests.Main(String[] args)
+EXIT 1
+`
+
