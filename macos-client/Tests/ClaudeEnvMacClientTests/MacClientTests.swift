@@ -46,7 +46,7 @@ final class MacClientTests: XCTestCase {
         })
         XCTAssertEqual(backend.removeCalls, 1)
         XCTAssertNil(backend.installed)
-        if case .failed = controller.state { } else { XCTFail("health check errors must leave a failed state") }
+        if case .failed(_) = controller.state { } else { XCTFail("health check errors must leave a failed state") }
     }
 
     func testTripAndRestoreReturnToUnprotected() throws {
@@ -63,6 +63,6 @@ final class MacClientTests: XCTestCase {
     func testUnavailableNetworkExtensionFailsClosed() {
         let controller = MacProtectionController()
         XCTAssertThrowsError(try controller.deploy(endpoint: "socks5://example.com:1080") { true })
-        if case .failed = controller.state { } else { XCTFail("unavailable Network Extension must never report Protected") }
+        if case .failed(_) = controller.state { } else { XCTFail("unavailable Network Extension must never report Protected") }
     }
 }

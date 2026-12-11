@@ -133,7 +133,7 @@ public final class MacProtectionController {
         lock.lock()
         defer { lock.unlock() }
         switch currentState {
-        case .unprotected, .tripped, .failed:
+        case .unprotected, .tripped(_), .failed(_):
             currentState = .provisioning
         default:
             throw MacProtectionError.invalidTransition
