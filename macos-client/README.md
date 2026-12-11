@@ -4,7 +4,7 @@ This Swift Package provides the customer-facing state and SOCKS5 configuration b
 
 The default backend is intentionally fail-closed. A production macOS build still needs an Apple Network Extension target, entitlements, Developer ID signing, notarization, and a host integration that attaches the extension to the Claude process boundary. Until those are supplied, `deploy` refuses to report `Protected`.
 
-Run on macOS with Swift 5.9 or newer.
+Run on macOS with Swift 5.9 or newer. The GitHub macOS-15 runner currently verifies the package with Swift 6.1.2.
 
 ```sh
 swift test

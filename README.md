@@ -38,12 +38,12 @@ The macOS customer-client scaffold is under `macos-client/`. It provides SOCKS5 
 ## Current release state
 
 - Windows production customer executable: requires Clash Verge and is not a per-app guard.
-- Windows v2.6 preview: internal build, unsigned, and limited to client-managed Claude Code sessions.
+- Windows v2.7 preview: internal build, unsigned, and limited to client-managed Claude Code sessions.
 - macOS: the shared Rust parser, SOCKS5 transport, and loopback relay pass CI on Apple Silicon. The `macos-client` Swift scaffold validates and tracks deployment state, while Network Extension enforcement, signing, notarization, and real Claude process interception remain unverified.
 - Provider acceptance: the previously tested static SOCKS5 address timed out at TCP. Authentication and exit identity remain unverified.
-- GitHub publishing: the public source repository and Windows CI are active. No customer Release has been published, and GitHub CLI has no authenticated account on the build machine.
+- GitHub publishing: the public source repository and CI are active. Preview tag `v2.7.0-preview.10` published Windows, Rust, and Swift scaffold artifacts. No signed customer Release has been published, and GitHub CLI has no authenticated account on the build machine.
 - Preview tags matching `v*` now build Windows preview executables on a GitHub-hosted Windows runner, verify the macOS Rust core, attempt the Swift client scaffold checks on Apple Silicon, upload the Windows, Rust, and Swift artifacts when their jobs pass, and publish a prerelease. The workflow intentionally labels these artifacts as preview because signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, and the macOS customer client are still open.
-- The latest preview workflow passed Windows preview packaging and macOS Rust-core verification, while the macOS Swift scaffold test step still fails on the hosted macOS runner. The Swift failure log is uploaded as `ClaudeEnv-macOS-Swift-Test-Log` for diagnosis, so no macOS customer artifact is published from that run.
+- The latest preview workflow passed Windows preview packaging, macOS Rust-core verification, macOS Swift tests and release build, artifact downloads, and prerelease publication. The macOS artifact remains a scaffold because Network Extension enforcement, signing, notarization, and Claude process interception are still unverified.
 - Signing: Authenticode and Apple Developer ID signing credentials are not present in the project.
 
 The product design, staged implementation plan, Windows isolation review, and dated system audit are under `docs/`. Third-party versions, license texts, and the Mihomo source-material hashes are recorded in `THIRD_PARTY_NOTICES.md`.
