@@ -58,11 +58,22 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --locked
           cargo build --manifest-path src-tauri/Cargo.toml --locked --release
 
+      - name: Verify macOS client scaffold
+        run: |
+          swift test --package-path macos-client
+          swift build --package-path macos-client -c release
+
       - name: Upload macOS core artifact
         uses: actions/upload-artifact@v4
         with:
           name: ClaudeEnv-macOS-Rust-Core
           path: src-tauri/target/release/claudeenv-core
+
+      - name: Upload macOS client scaffold artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Client-Scaffold
+          path: macos-client/.build/release/claudeenv-mac
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -81,6 +92,12 @@ jobs:
           name: ClaudeEnv-macOS-Rust-Core
           path: release/ClaudeEnv-macOS-Rust-Core
 
+      - name: Download macOS client scaffold artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Client-Scaffold
+          path: release/ClaudeEnv-macOS-Client-Scaffold
+
       - name: Publish preview GitHub release
         uses: softprops/action-gh-release@v2
         with:
@@ -89,5 +106,6 @@ jobs:
           files: |
             release/ClaudeEnv-Windows-Preview/*
             release/ClaudeEnv-macOS-Rust-Core/*
+            release/ClaudeEnv-macOS-Client-Scaffold/*
           body: |
             This is a preview artifact release. Windows Authenticode signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, and the macOS customer client/Network Extension are not included in this release.

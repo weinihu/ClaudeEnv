@@ -6,11 +6,13 @@ final class MacClientTests: XCTestCase {
         var installed: Socks5Endpoint?
         var installCalls = 0
         var removeCalls = 0
+        var failInstall = false
         var failRemove = false
 
         func install(endpoint: Socks5Endpoint) throws {
             installed = endpoint
             installCalls += 1
+            if failInstall { throw MacProtectionError.backendFailed("install failed") }
         }
 
         func remove() throws {
@@ -47,6 +49,17 @@ final class MacClientTests: XCTestCase {
         XCTAssertEqual(backend.removeCalls, 1)
         XCTAssertNil(backend.installed)
         if case .failed(_) = controller.state { } else { XCTFail("health check errors must leave a failed state") }
+    }
+
+    func testInstallErrorAttemptsCleanupBeforeFailing() throws {
+        let backend = FakeBackend()
+        backend.failInstall = true
+        let controller = MacProtectionController(backend: backend)
+
+        XCTAssertThrowsError(try controller.deploy(endpoint: "socks5://example.com:1080") { true })
+        XCTAssertEqual(backend.removeCalls, 1)
+        XCTAssertNil(backend.installed)
+        if case .failed(_) = controller.state { } else { XCTFail("install errors must leave a failed state") }
     }
 
     func testTripAndRestoreReturnToUnprotected() throws {

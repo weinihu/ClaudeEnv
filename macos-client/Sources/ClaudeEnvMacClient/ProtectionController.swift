@@ -35,6 +35,7 @@ public final class UnavailableNetworkExtensionBackend: MacNetworkExtensionBacken
 }
 
 public final class MacProtectionController {
+    private let operationLock = NSLock()
     private let lock = NSLock()
     private let backend: MacNetworkExtensionBackend
     private var currentState: ProtectionState = .unprotected
@@ -50,10 +51,18 @@ public final class MacProtectionController {
     }
 
     public func deploy(endpoint rawEndpoint: String, healthCheck: () throws -> Bool) throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
+
         let endpoint = try Socks5Endpoint.parse(rawEndpoint)
         try beginProvisioning()
         do {
-            try backend.install(endpoint: endpoint)
+            do {
+                try backend.install(endpoint: endpoint)
+            } catch {
+                recordInstallFailure(error)
+                throw error
+            }
             let healthy: Bool
             do {
                 healthy = try healthCheck()
@@ -79,10 +88,13 @@ public final class MacProtectionController {
     }
 
     public func trip(reason: String) throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
+
         lock.lock()
         let canTrip: Bool
         switch currentState {
-        case .protected(_), .provisioning:
+        case .protected(_):
             canTrip = true
         default:
             canTrip = false
@@ -103,6 +115,9 @@ public final class MacProtectionController {
     }
 
     public func restore() throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
+
         lock.lock()
         switch currentState {
         case .unprotected:
@@ -133,7 +148,7 @@ public final class MacProtectionController {
         lock.lock()
         defer { lock.unlock() }
         switch currentState {
-        case .unprotected, .tripped(_), .failed(_):
+        case .unprotected, .tripped(_):
             currentState = .provisioning
         default:
             throw MacProtectionError.invalidTransition
@@ -152,6 +167,20 @@ public final class MacProtectionController {
             lock.unlock()
             throw error
         }
+    }
+
+    private func recordInstallFailure(_ installError: Error) {
+        do {
+            try backend.remove()
+        } catch {
+            lock.lock()
+            currentState = .failed(reason: "install failed and cleanup failed: \(String(describing: error))")
+            lock.unlock()
+            return
+        }
+        lock.lock()
+        currentState = .failed(reason: String(describing: installError))
+        lock.unlock()
     }
 
     private func failAfterHealthCheckError(_ healthError: Error) throws {
