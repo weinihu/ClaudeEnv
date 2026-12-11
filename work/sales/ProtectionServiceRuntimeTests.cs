@@ -51,6 +51,41 @@ internal static class ProtectionServiceRuntimeTests
             connection.Dispose();
             Array.Clear(token, 0, token.Length);
         }
+
+        TestBrokerFactoryReceivesServiceCancellation();
+    }
+
+    private static void TestBrokerFactoryReceivesServiceCancellation()
+    {
+        var broker = new Broker();
+        CancellationToken received = CancellationToken.None;
+        var runtime = new WindowsProtectionServiceRuntime((message, stop) =>
+        {
+            received = stop;
+            return broker;
+        }, TimeSpan.FromSeconds(2));
+        var handler = runtime.CreateSessionHandler();
+        using (var cancellation = new CancellationTokenSource())
+        {
+            var token = NewToken();
+            var connection = CreateConnection();
+            try
+            {
+                var start = ProtectionHostMessage.Parse(ProtectionHostMessage.CreateStart(token,
+                    @"C:\fixture\claude.exe", @"C:\fixture", @"C:\Users\fixture\.claude", 43123));
+                var task = handler(connection.Server, null, token, start, cancellation.Token);
+                Check(Read(connection.Client).Command == "Prepared", "the cancellation fixture reaches Prepared");
+                cancellation.Cancel();
+                Check(task.Wait(3000), "service cancellation stops the protected session");
+                Check(received.CanBeCanceled && received.IsCancellationRequested,
+                    "the broker factory receives the service stop token");
+            }
+            finally
+            {
+                connection.Dispose();
+                Array.Clear(token, 0, token.Length);
+            }
+        }
     }
 
     private sealed class Connection : IDisposable

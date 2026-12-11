@@ -163,10 +163,12 @@ internal sealed class ProtectionBrokerSessionAdapter : IProtectionBrokerSession
 
 internal static class ProtectionBrokerSessionFactory
 {
-    internal static IProtectionBrokerSession CreateProduction(ProtectionHostMessage start)
+    internal static IProtectionBrokerSession CreateProduction(ProtectionHostMessage start,
+        CancellationToken stop)
     {
         if (start == null || start.Command != "Start")
             throw new InvalidDataException("The protected session requires a validated Start request.");
+        stop.ThrowIfCancellationRequested();
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         if (String.IsNullOrEmpty(programFiles))
             throw new InvalidOperationException("The signed ClaudeEnv broker package is unavailable.");
@@ -178,5 +180,10 @@ internal static class ProtectionBrokerSessionFactory
             throw new InvalidOperationException("The signed ClaudeEnv broker package is unavailable.");
         throw new InvalidOperationException(
             "The signed ClaudeEnv broker package is present but its WFP and relay runtime is not installed.");
+    }
+
+    internal static IProtectionBrokerSession CreateProduction(ProtectionHostMessage start)
+    {
+        return CreateProduction(start, CancellationToken.None);
     }
 }

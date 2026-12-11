@@ -56,6 +56,11 @@ internal sealed class WindowsProtectionServiceRuntime : IProtectionServiceRuntim
         TimeSpan healthLease)
         : this(new ProtectionServiceSessionHost(brokerFactory, healthLease)) { }
 
+    internal WindowsProtectionServiceRuntime(
+        Func<ProtectionHostMessage, CancellationToken, IProtectionBrokerSession> brokerFactory,
+        TimeSpan healthLease)
+        : this(new ProtectionServiceSessionHost(brokerFactory, healthLease)) { }
+
     private WindowsProtectionServiceRuntime(ProtectionServiceSessionHost sessionHost)
     {
         if (sessionHost == null) throw new ArgumentNullException("sessionHost");

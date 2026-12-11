@@ -25,6 +25,15 @@ internal static class ProtectionServiceRunHandler
         Func<ProtectionHostMessage, IProtectionBrokerSession> prepare, TimeSpan healthLease,
         CancellationToken stop)
     {
+        if (prepare == null) throw new ArgumentNullException("prepare");
+        return Handle(control, runToken, start,
+            (request, cancellation) => prepare(request), healthLease, stop);
+    }
+
+    internal static Task Handle(Stream control, byte[] runToken, ProtectionHostMessage start,
+        Func<ProtectionHostMessage, CancellationToken, IProtectionBrokerSession> prepare,
+        TimeSpan healthLease, CancellationToken stop)
+    {
         if (control == null) throw new ArgumentNullException("control");
         if (!control.CanRead || !control.CanWrite)
             throw new ArgumentException("The protected service control stream must support reading and writing.", "control");
@@ -40,7 +49,7 @@ internal static class ProtectionServiceRunHandler
     }
 
     private static void Run(Stream control, byte[] runToken, ProtectionHostMessage start,
-        Func<ProtectionHostMessage, IProtectionBrokerSession> prepare, TimeSpan healthLease,
+        Func<ProtectionHostMessage, CancellationToken, IProtectionBrokerSession> prepare, TimeSpan healthLease,
         CancellationToken stop)
     {
         IProtectionBrokerSession broker = null;
@@ -56,7 +65,7 @@ internal static class ProtectionServiceRunHandler
         {
             try
             {
-                broker = prepare(start);
+                broker = prepare(start, stop);
                 if (broker == null) throw new InvalidOperationException("The protected broker was not created.");
                 coordinator = ProtectionServiceRunCoordinator.Create(broker.StopAndWait, broker.CloseDynamicPermit,
                     broker.RemovePersistentState, healthLease);
