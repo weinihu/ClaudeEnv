@@ -62,7 +62,7 @@ public final class SystemNetworkExtensionBackend: MacNetworkExtensionBackend {
         manager.protocolConfiguration = tunnel
         manager.localizedDescription = "ClaudeEnv protected Claude traffic"
         manager.appRules = configuration.claudeBundleIdentifiers.map {
-            NEAppRule(signingIdentifier: $0, designatedRequirement: nil)
+            NEAppRule(signingIdentifier: $0, designatedRequirement: "anchor apple")
         }
         manager.isEnabled = true
 
