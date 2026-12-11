@@ -100,7 +100,7 @@ try {
         "$root\PrivateMihomoRuntime.cs", "$root\ManagedProcessJob.cs", "$root\ManagedClaudeSession.cs", "$root\ClaudeCodeLauncher.cs",
         "$root\DesktopTheme.cs", "$root\StaticProxyCheck.cs", "$root\ClaudeCleanup.cs", "$root\RunActivityView.cs", "$root\ProtectedHostProtocol.cs", "$root\AdapterTunnelProtocol.cs", "$root\ProtectedHttpConnectAdapter.cs", "$root\WindowsWfpPolicySession.cs",
         "$root\ProtectionPipeServer.cs", "$root\ProtectionPipePeerIdentity.cs", "$root\ProtectionPipeAuthenticator.cs",
-        "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs",
+        "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs", "$root\ProtectionServiceRunCoordinator.cs",
         "$lib\Mihomo.cs", "$lib\ProxyChain.cs", "$lib\SecureDnsProxy.cs", "$lib\BrowserSettings.cs")
     $sources += $protectionSources
     & $compiler @shared /target:winexe "/out:$Output" @sources
@@ -113,7 +113,7 @@ try {
         }
         $testShared = @($shared) + @(
             "/resource:$mihomoRuntime,mihomo-runtime.zip", "/resource:$mihomoLicense,mihomo-runtime-LICENSE.txt")
-        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$lib\BrowserProbe.cs"
+        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$lib\BrowserProbe.cs"
         if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
     }
 } finally {

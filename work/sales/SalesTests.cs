@@ -54,6 +54,11 @@ internal static class SalesTests
             ProtectionServiceInstallTests.Run();
             return;
         }
+        if (args.Length == 1 && args[0] == "--protection-service-lifecycle")
+        {
+            ProtectionServiceLifecycleTests.Run();
+            return;
+        }
         if (args.Length == 2 && args[0] == ProtectionControlTests.ClientMode)
         {
             ProtectionControlTests.RunPipeClient(args[1]);
