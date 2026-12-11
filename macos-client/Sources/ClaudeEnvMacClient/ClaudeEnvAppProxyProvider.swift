@@ -34,7 +34,7 @@ public final class ClaudeEnvAppProxyProvider: NEAppProxyProvider {
     override public func stopProxy(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         relayQueue.sync {
             stopped = true
-            relays.values.forEach { $0.close(error: ClaudeEnvProviderError.providerStopped) }
+            relays.values.forEach { $0.close(error: ClaudeEnvProviderError.providerStopped, notifyProvider: false) }
             relays.removeAll()
             endpoint = nil
         }
@@ -56,6 +56,7 @@ public final class ClaudeEnvAppProxyProvider: NEAppProxyProvider {
             destination: destination,
             proxy: endpoint,
             queue: relayQueue,
+            onFailure: { [weak self] error in self?.trip(error) },
             onClose: { [weak self] id in self?.relayQueue.async { self?.relays.removeValue(forKey: id) } })
         relayQueue.async {
             guard !self.stopped else { return }
@@ -63,6 +64,16 @@ public final class ClaudeEnvAppProxyProvider: NEAppProxyProvider {
             relay.start()
         }
         return true
+    }
+
+    private func trip(_ error: Error) {
+        relayQueue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.stopped = true
+            self.cancelProxyWithError(error)
+            self.relays.values.forEach { $0.close(error: error, notifyProvider: false) }
+            self.relays.removeAll()
+        }
     }
 }
 
@@ -80,17 +91,20 @@ private final class ClaudeEnvTCPRelay {
     private let destination: (host: String, port: Int)
     private let proxy: Socks5Endpoint
     private let queue: DispatchQueue
+    private let onFailure: (Error) -> Void
     private let onClose: (UUID) -> Void
     private var connection: NWConnection?
     private var closed = false
 
     init(id: UUID, flow: NEAppProxyTCPFlow, destination: (host: String, port: Int),
-         proxy: Socks5Endpoint, queue: DispatchQueue, onClose: @escaping (UUID) -> Void) {
+         proxy: Socks5Endpoint, queue: DispatchQueue, onFailure: @escaping (Error) -> Void,
+         onClose: @escaping (UUID) -> Void) {
         self.id = id
         self.flow = flow
         self.destination = destination
         self.proxy = proxy
         self.queue = queue
+        self.onFailure = onFailure
         self.onClose = onClose
     }
 
@@ -122,10 +136,11 @@ private final class ClaudeEnvTCPRelay {
         connection.start(queue: queue)
     }
 
-    func close(error: Error?) {
+    func close(error: Error?, notifyProvider: Bool = true) {
         guard !closed else { return }
         closed = true
         connection?.cancel()
+        if notifyProvider, let error { onFailure(error) }
         flow.closeReadWithError(error)
         flow.closeWriteWithError(error)
         onClose(id)
