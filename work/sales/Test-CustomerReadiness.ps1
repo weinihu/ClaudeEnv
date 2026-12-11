@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Socks5Url,
     [string]$ClaudePath,
+    [string]$ClaudeDesktopPath,
     [string]$ExpectedPublisherThumbprint,
     [switch]$SkipNetworkProbe,
     [switch]$Json
@@ -93,6 +94,12 @@ if ($ClaudePath) {
     $claudeExists = Test-Path -LiteralPath $ClaudePath -PathType Leaf
     $claudeName = $claudeExists -and [IO.Path]::GetFileName($ClaudePath) -ieq 'claude.exe'
     Add-Check 'Claude Code executable' ($claudeExists -and $claudeName) $ClaudePath 'application'
+}
+
+if ($ClaudeDesktopPath) {
+    $desktopExists = Test-Path -LiteralPath $ClaudeDesktopPath -PathType Leaf
+    $desktopName = $desktopExists -and [IO.Path]::GetFileName($ClaudeDesktopPath) -ieq 'Claude.exe'
+    Add-Check 'Claude Desktop executable' ($desktopExists -and $desktopName) $ClaudeDesktopPath 'application'
 }
 
 if ($endpoint -and $endpoint.Scheme -ieq 'socks5' -and !$SkipNetworkProbe) {
