@@ -38,6 +38,7 @@ Native Rust tests on Windows also need the MSVC linker (`link.exe`) and Windows 
 - macOS: the shared Rust parser, SOCKS5 transport, and loopback relay pass CI on Apple Silicon, but no customer client or Network Extension implementation is present.
 - Provider acceptance: the previously tested static SOCKS5 address timed out at TCP. Authentication and exit identity remain unverified.
 - GitHub publishing: the public source repository and Windows CI are active. No customer Release has been published, and GitHub CLI has no authenticated account on the build machine.
+- Preview tags matching `v*` now build Windows preview executables on a GitHub-hosted Windows runner, verify the macOS Rust core on Apple Silicon, upload both artifacts, and publish a prerelease. The workflow intentionally labels these artifacts as preview because signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, and the macOS customer client are still open.
 - Signing: Authenticode and Apple Developer ID signing credentials are not present in the project.
 
 The product design, staged implementation plan, Windows isolation review, and dated system audit are under `docs/`. Third-party versions, license texts, and the Mihomo source-material hashes are recorded in `THIRD_PARTY_NOTICES.md`.
