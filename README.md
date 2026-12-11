@@ -29,6 +29,8 @@ Before deploying on a customer Windows machine, run `work/sales/Test-CustomerRea
 
 To produce one signed Windows customer package, run `work/sales/Build-CustomerPackage.ps1 -LicenseUrl 'https://license.example/' -PublisherThumbprint '<40-hex-thumbprint>' -OutputDirectory .\dist\customer-package`. The command requires the publisher certificate with a private key, signs the client, service, broker, adapter, and setup helper, writes `SHA256SUMS.txt` and `package.json`, creates a ZIP archive, and includes `Install-ClaudeEnv.cmd` and `Restore-ClaudeEnv.cmd` one-click UAC entry points. It refuses to overwrite an existing destination.
 
+After downloading or extracting a package, run `work/sales/Test-CustomerPackage.ps1 -PackageDirectory .\customer-package -Json` to verify the manifest and every SHA-256 entry. Add `-ExpectedPublisherThumbprint` to require the same Authenticode publisher across all Windows executables.
+
 ## Shared SOCKS5 parser core
 
 The Rust core in `src-tauri/` validates SOCKS5 URLs, zeroizes credential storage, checks RFC 1929 byte limits, and implements authenticated SOCKS5 TCP CONNECT with remote destination DNS, IPv4/IPv6 support, and a bounded setup deadline. An HTTP CONNECT relay binds only to `127.0.0.1`, requires a random per-session credential, forwards CONNECT through SOCKS5, and cancels active tunnels on shutdown. Fixtures cover authentication, DNS failure, malformed requests, and relay shutdown. Pinned Rust 1.100.1 CI and Windows source verification passed for commit `6f7f991`.
