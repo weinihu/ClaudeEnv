@@ -39,13 +39,16 @@ try {
     $protectionServiceSources = @($protectionSources) + @(
         "$root\WindowsWfpPolicySession.cs", "$root\ProtectionSessionJournal.cs",
         "$root\ProtectionSessionJournalStore.cs", "$root\ProtectionServiceRecoveryCoordinator.cs",
-        "$root\WindowsAppContainerProfileRecovery.cs", "$root\ProtectionService.cs")
+        "$root\WindowsAppContainerProfileRecovery.cs", "$root\ProtectionService.cs",
+        "$root\ProtectedHostProtocol.cs", "$root\ProtectionPipeServer.cs",
+        "$root\ProtectionPipePeerIdentity.cs", "$root\ProtectionPipeAuthenticator.cs",
+        "$root\ProtectionHostMessage.cs", "$root\ProtectionServiceControlServer.cs")
 
     function Build-ProtectionServiceImage {
         param([Parameter(Mandatory = $true)][string]$ServiceOutputPath)
 
         $serviceArguments = @('/nologo', '/codepage:65001', '/optimize+', '/platform:x64', '/target:exe',
-            '/r:System.Core.dll', '/r:System.Security.dll', '/r:System.ServiceProcess.dll',
+            '/r:System.Core.dll', '/r:System.Security.dll', '/r:System.ServiceProcess.dll', '/r:System.Web.Extensions.dll',
             '/main:ProtectionServiceExecutable', "/out:$ServiceOutputPath")
         & $compiler @serviceArguments @protectionServiceSources
         if ($LASTEXITCODE -ne 0) { throw 'ClaudeEnv protection service compilation failed.' }
@@ -116,7 +119,7 @@ try {
         "$root\PrivateMihomoRuntime.cs", "$root\ManagedProcessJob.cs", "$root\ManagedClaudeSession.cs", "$root\ClaudeCodeLauncher.cs",
         "$root\DesktopTheme.cs", "$root\StaticProxyCheck.cs", "$root\ClaudeCleanup.cs", "$root\RunActivityView.cs", "$root\ProtectedHostProtocol.cs", "$root\WindowsWfpPolicySession.cs",
         "$root\ProtectionPipeServer.cs", "$root\ProtectionPipePeerIdentity.cs", "$root\ProtectionPipeAuthenticator.cs",
-        "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs", "$root\ProtectionServiceRunCoordinator.cs",
+        "$root\ProtectionHostMessage.cs", "$root\ProtectionHostClient.cs", "$root\ProtectionDisconnectCoordinator.cs", "$root\ProtectionServiceRunCoordinator.cs",
         "$root\ProtectionSessionJournal.cs", "$root\ProtectionSessionJournalStore.cs", "$root\ProtectionServiceRecoveryCoordinator.cs",
         "$root\WindowsAppContainerProfileRecovery.cs",
         "$lib\Mihomo.cs", "$lib\ProxyChain.cs", "$lib\SecureDnsProxy.cs", "$lib\BrowserSettings.cs")
@@ -131,7 +134,7 @@ try {
         }
         $testShared = @($shared) + @('/r:System.ServiceProcess.dll',
             "/resource:$mihomoRuntime,mihomo-runtime.zip", "/resource:$mihomoLicense,mihomo-runtime-LICENSE.txt")
-        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\ProtectionService.cs" "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$root\ProtectionServiceHostTests.cs" "$root\ProtectionRelayTunnelTests.cs" "$lib\BrowserProbe.cs"
+        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\ProtectionService.cs" "$root\ProtectionServiceControlServer.cs" "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$root\ProtectionServiceHostTests.cs" "$root\ProtectionRelayTunnelTests.cs" "$root\ProtectionServiceControlTests.cs" "$lib\BrowserProbe.cs"
         if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
     }
 } finally {

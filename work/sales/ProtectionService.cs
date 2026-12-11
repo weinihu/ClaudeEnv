@@ -1,5 +1,8 @@
 using System;
+using System.IO;
 using System.ServiceProcess;
+using System.Threading;
+using System.Threading.Tasks;
 
 internal interface IProtectionServiceRuntime
 {
@@ -43,6 +46,7 @@ internal sealed class ProtectionService : ServiceBase
 internal sealed class WindowsProtectionServiceRuntime : IProtectionServiceRuntime
 {
     private readonly object sync = new object();
+    private ProtectionServiceControlServer controlServer;
     private bool running;
 
     public void Start()
@@ -57,13 +61,40 @@ internal sealed class WindowsProtectionServiceRuntime : IProtectionServiceRuntim
                 WindowsWfpPolicySession.RemovePersistentState,
                 WindowsAppContainerProfileRecovery.TryDelete,
                 journals.Delete);
-            running = true;
+            var server = ProtectionServiceControlServer.CreateProduction(RejectProtectedSessionUntilBrokerIsInstalled);
+            try
+            {
+                server.Start();
+                controlServer = server;
+                running = true;
+            }
+            catch
+            {
+                server.Dispose();
+                throw;
+            }
         }
     }
 
     public void Stop()
     {
-        lock (sync) running = false;
+        ProtectionServiceControlServer server;
+        lock (sync)
+        {
+            if (!running) return;
+            running = false;
+            server = controlServer;
+            controlServer = null;
+        }
+        if (server != null) server.Dispose();
+    }
+
+    private static Task RejectProtectedSessionUntilBrokerIsInstalled(Stream pipe, ProtectionPipePeerIdentity peer,
+        byte[] runToken, ProtectionHostMessage start, CancellationToken stop)
+    {
+        ProtectionHostMessage.Write(pipe, ProtectionHostMessage.CreateError(runToken,
+            "SESSION_HOST_UNAVAILABLE", "The protected Claude session host is not installed yet."));
+        return Task.FromResult(0);
     }
 }
 

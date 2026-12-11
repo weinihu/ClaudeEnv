@@ -12,6 +12,7 @@ internal static class ProtectionPipeServer
 {
     private const string UiPrefix = "ClaudeEnv-UI-";
     private const string BrokerPrefix = "ClaudeEnv-Broker-";
+    internal const string BootstrapPipeName = "ClaudeEnv-Control-v1";
     private const uint PipeAccessDuplex = 0x00000003;
     private const uint FileFlagFirstPipeInstance = 0x00080000;
     private const uint FileFlagOverlapped = 0x40000000;
@@ -28,6 +29,18 @@ internal static class ProtectionPipeServer
     internal static NamedPipeServerStream CreateBrokerPipeServer(string pipeName, string logonSid)
     {
         return CreatePipeServer(BrokerPrefix, pipeName, logonSid);
+    }
+
+    internal static NamedPipeServerStream CreateBootstrapPipeServer()
+    {
+        var interactiveSid = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
+        return CreateRestrictedPipeServer(BootstrapPipeName, interactiveSid, true);
+    }
+
+    internal static NamedPipeServerStream CreateBootstrapPipeServer(bool firstInstance)
+    {
+        var interactiveSid = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
+        return CreateRestrictedPipeServer(BootstrapPipeName, interactiveSid, firstInstance);
     }
 
     private static string CreatePipeName(string prefix)
@@ -48,6 +61,11 @@ internal static class ProtectionPipeServer
         if (!client.IsWellKnown(WellKnownSidType.LogonIdsSid))
             throw new ArgumentException("A Windows logon SID is required.", "logonSid");
 
+        return CreateRestrictedPipeServer(pipeName, client, true);
+    }
+
+    private static NamedPipeServerStream CreateRestrictedPipeServer(string pipeName, SecurityIdentifier client, bool firstInstance)
+    {
         var security = new PipeSecurity();
         security.SetAccessRuleProtection(true, false);
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
@@ -67,8 +85,9 @@ internal static class ProtectionPipeServer
                 InheritHandle = false
             };
             // Byte transmission, byte reads, and blocking semantics all use zero mode bits.
+            var openMode = PipeAccessDuplex | FileFlagOverlapped | (firstInstance ? FileFlagFirstPipeInstance : 0u);
             pipe = CreateNamedPipe(@"\\.\pipe\" + pipeName,
-                PipeAccessDuplex | FileFlagFirstPipeInstance | FileFlagOverlapped, PipeRejectRemoteClients,
+                openMode, PipeRejectRemoteClients,
                 1, 0, 0, 0, ref attributes);
             if (pipe.IsInvalid)
             {

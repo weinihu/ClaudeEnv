@@ -5,6 +5,7 @@ using System.IO;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
 
 internal sealed class ProtectionHostMessage
 {
@@ -13,10 +14,28 @@ internal sealed class ProtectionHostMessage
     private static readonly char[] InvalidPathCharacters = { '"', '<', '>', '|', '*', '?' };
 
     internal string Command { get; private set; }
+    internal string RunToken { get; private set; }
+    internal string PipeName { get; private set; }
+    internal string ErrorCode { get; private set; }
+    internal string Message { get; private set; }
+    internal string AppContainerSid { get; private set; }
+    internal int AdapterProcessId { get; private set; }
+    internal int ClaudeProcessId { get; private set; }
+    internal int AdapterPort { get; private set; }
+    internal string[] PolicyIds { get; private set; }
 
-    private ProtectionHostMessage(string command)
+    private ProtectionHostMessage(string command, Dictionary<string, object> fields)
     {
         Command = command;
+        RunToken = fields.ContainsKey("runToken") ? (string)fields["runToken"] : null;
+        PipeName = fields.ContainsKey("pipeName") ? (string)fields["pipeName"] : null;
+        ErrorCode = fields.ContainsKey("code") ? (string)fields["code"] : null;
+        Message = fields.ContainsKey("message") ? (string)fields["message"] : null;
+        AppContainerSid = fields.ContainsKey("appContainerSid") ? (string)fields["appContainerSid"] : null;
+        AdapterProcessId = ReadInteger(fields, "adapterProcessId");
+        ClaudeProcessId = ReadInteger(fields, "claudeProcessId");
+        AdapterPort = ReadInteger(fields, "adapterPort");
+        PolicyIds = fields.ContainsKey("policyIds") ? ((List<string>)fields["policyIds"]).ToArray() : new string[0];
     }
 
     internal static ProtectionHostMessage Read(Stream stream)
@@ -43,6 +62,21 @@ internal sealed class ProtectionHostMessage
         int expectedFieldCount;
         switch (command)
         {
+            case "OpenSession":
+                expectedFieldCount = 2;
+                break;
+            case "SessionReady":
+                expectedFieldCount = 3;
+                var pipeName = RequireString(fields, "pipeName");
+                if (!Regex.IsMatch(pipeName, @"\AClaudeEnv-UI-[0-9a-f]{64}\z"))
+                    throw InvalidMessage();
+                break;
+            case "Error":
+                expectedFieldCount = 4;
+                var errorCode = RequireString(fields, "code");
+                if (!Regex.IsMatch(errorCode, @"\A[A-Z0-9_]{1,64}\z")) throw InvalidMessage();
+                RequireString(fields, "message");
+                break;
             case "Start":
                 expectedFieldCount = 6;
                 ValidatePath(RequireString(fields, "executable"));
@@ -72,7 +106,88 @@ internal sealed class ProtectionHostMessage
         }
 
         if (fields.Count != expectedFieldCount) throw InvalidMessage();
-        return new ProtectionHostMessage(command);
+        return new ProtectionHostMessage(command, fields);
+    }
+
+    private static int ReadInteger(Dictionary<string, object> fields, string key)
+    {
+        object value;
+        return fields.TryGetValue(key, out value) && value is int ? (int)value : 0;
+    }
+
+    internal static string CreateOpenSession(byte[] runToken)
+    {
+        if (runToken == null || runToken.Length != ProtectionPipeAuthenticator.RunTokenLength)
+            throw new ArgumentException("The run token must contain 32 bytes.", "runToken");
+        return new JavaScriptSerializer().Serialize(new {
+            command = "OpenSession", runToken = Convert.ToBase64String(runToken)
+        });
+    }
+
+    internal static string CreateSessionReady(string pipeName, byte[] runToken)
+    {
+        if (pipeName == null || !Regex.IsMatch(pipeName, @"\AClaudeEnv-UI-[0-9a-f]{64}\z"))
+            throw new ArgumentException("The UI session pipe name is invalid.", "pipeName");
+        if (runToken == null || runToken.Length != ProtectionPipeAuthenticator.RunTokenLength)
+            throw new ArgumentException("The run token must contain 32 bytes.", "runToken");
+        return new JavaScriptSerializer().Serialize(new {
+            command = "SessionReady", runToken = Convert.ToBase64String(runToken), pipeName = pipeName
+        });
+    }
+
+    internal static string CreateStart(byte[] runToken, string executable, string workingDirectory,
+        string claudeConfigDirectory, int relayPort)
+    {
+        if (runToken == null || runToken.Length != ProtectionPipeAuthenticator.RunTokenLength)
+            throw new ArgumentException("The run token must contain 32 bytes.", "runToken");
+        var message = new {
+            command = "Start", runToken = Convert.ToBase64String(runToken), executable = executable,
+            workingDirectory = workingDirectory, claudeConfigDirectory = claudeConfigDirectory, relayPort = relayPort
+        };
+        var json = new JavaScriptSerializer().Serialize(message);
+        Parse(json);
+        return json;
+    }
+
+    internal static string CreateError(byte[] runToken, string code, string message)
+    {
+        if (runToken == null || runToken.Length != ProtectionPipeAuthenticator.RunTokenLength)
+            throw new ArgumentException("The run token must contain 32 bytes.", "runToken");
+        var json = new JavaScriptSerializer().Serialize(new {
+            command = "Error", runToken = Convert.ToBase64String(runToken), code = code, message = message
+        });
+        Parse(json);
+        return json;
+    }
+
+    internal static string CreatePrepared(byte[] runToken, string appContainerSid, int adapterProcessId,
+        int claudeProcessId, int adapterPort, string[] policyIds)
+    {
+        var json = new JavaScriptSerializer().Serialize(new {
+            command = "Prepared", runToken = Convert.ToBase64String(runToken), appContainerSid = appContainerSid,
+            adapterProcessId = adapterProcessId, claudeProcessId = claudeProcessId,
+            adapterPort = adapterPort, policyIds = policyIds
+        });
+        Parse(json);
+        return json;
+    }
+
+    internal static string CreateRunning(byte[] runToken, int claudeProcessId)
+    {
+        var json = new JavaScriptSerializer().Serialize(new {
+            command = "Running", runToken = Convert.ToBase64String(runToken), claudeProcessId = claudeProcessId
+        });
+        Parse(json);
+        return json;
+    }
+
+    internal static string CreateCommand(string command, byte[] runToken)
+    {
+        if (command != "Resume" && command != "Heartbeat" && command != "Stop")
+            throw new ArgumentException("The protected host command is invalid.", "command");
+        var json = new JavaScriptSerializer().Serialize(new { command = command, runToken = Convert.ToBase64String(runToken) });
+        Parse(json);
+        return json;
     }
 
     private static string RequireString(Dictionary<string, object> fields, string key)
