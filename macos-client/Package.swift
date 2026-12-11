@@ -12,5 +12,6 @@ let package = Package(
         .target(name: "ClaudeEnvMacClient"),
         .executableTarget(name: "ClaudeEnvMacCLI", dependencies: ["ClaudeEnvMacClient"]),
         .testTarget(name: "ClaudeEnvMacClientTests", dependencies: ["ClaudeEnvMacClient"])
-    ]
+    ],
+    swiftLanguageVersions: [.v5]
 )
