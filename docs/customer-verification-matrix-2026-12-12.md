@@ -13,7 +13,7 @@
 | Windows 一键安装和还原入口 | 客户包包含 `Install-ClaudeEnv.cmd` 和 `Restore-ClaudeEnv.cmd` |
 | macOS Rust SOCKS5 核心和 Swift 客户端 | GitHub macOS runner 通过 |
 | macOS provider 源码编译 | `NEAppProxyProvider`、SOCKS5 flow relay、失败熔断代码通过 macOS CI 编译 |
-| macOS 预览构件 | Preview 32 发布 Windows、Rust、Swift 和 Network Extension 源码压缩包 |
+| macOS 预览构件 | Preview 34 发布 Windows、Rust、Swift 和 Network Extension 源码压缩包 |
 
 ## 仍需客户环境验证
 
