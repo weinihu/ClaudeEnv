@@ -47,12 +47,15 @@ import NetworkExtension
 public final class SystemNetworkExtensionBackend: MacNetworkExtensionBackend {
     private let providerBundleIdentifier: String
     private let claudeBundleIdentifiers: [String]
+    private let claudeDesignatedRequirements: [String: String]
     private let operationTimeout: DispatchTimeInterval
 
     public init(providerBundleIdentifier: String, claudeBundleIdentifiers: [String],
+                claudeDesignatedRequirements: [String: String] = [:],
                 operationTimeout: DispatchTimeInterval = .seconds(15)) {
         self.providerBundleIdentifier = providerBundleIdentifier
         self.claudeBundleIdentifiers = claudeBundleIdentifiers
+        self.claudeDesignatedRequirements = claudeDesignatedRequirements
         self.operationTimeout = operationTimeout
     }
 
@@ -60,7 +63,8 @@ public final class SystemNetworkExtensionBackend: MacNetworkExtensionBackend {
         let configuration = try MacNetworkExtensionConfiguration(
             endpoint: endpoint,
             providerBundleIdentifier: providerBundleIdentifier,
-            claudeBundleIdentifiers: claudeBundleIdentifiers)
+            claudeBundleIdentifiers: claudeBundleIdentifiers,
+            claudeDesignatedRequirements: claudeDesignatedRequirements)
         guard let manager = try loadManager(createIfMissing: true) else {
             throw MacProtectionError.backendFailed("Network Extension manager could not be created")
         }

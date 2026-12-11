@@ -61,9 +61,18 @@ struct ClaudeEnvMacCLI {
             .split(separator: ",")
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        var claudeDesignatedRequirements: [String: String] = [:]
+        if let rawRequirements = ProcessInfo.processInfo.environment["CLAUDEENV_CLAUDE_REQUIREMENTS_JSON"] {
+            guard let data = rawRequirements.data(using: .utf8),
+                  let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+                throw MacProtectionError.backendFailed("CLAUDEENV_CLAUDE_REQUIREMENTS_JSON must be a JSON object")
+            }
+            claudeDesignatedRequirements = decoded
+        }
         return SystemNetworkExtensionBackend(
             providerBundleIdentifier: providerBundleIdentifier,
-            claudeBundleIdentifiers: claudeBundleIdentifiers)
+            claudeBundleIdentifiers: claudeBundleIdentifiers,
+            claudeDesignatedRequirements: claudeDesignatedRequirements)
     }
     #endif
 }
