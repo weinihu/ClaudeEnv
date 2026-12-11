@@ -124,13 +124,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ClaudeEnv-macOS-Rust-Core
-          path: src-tauri/target/release/claudeenv-core
+          path: |
+            src-tauri/target/release/libclaudeenv_core.rlib
+            src-tauri/target/release/libclaudeenv_core.d
+          if-no-files-found: error
 
       - name: Upload macOS client scaffold artifact
         uses: actions/upload-artifact@v4
         with:
           name: ClaudeEnv-macOS-Client-Scaffold
           path: macos-client/.build/release/claudeenv-mac
+          if-no-files-found: error
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
