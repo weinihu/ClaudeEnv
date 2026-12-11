@@ -43,7 +43,7 @@ The macOS customer-client scaffold is under `macos-client/`. It provides SOCKS5 
 
 - Windows production customer executable: requires Clash Verge and is not a per-app guard.
 - Windows v2.7 preview: internal build, unsigned, and limited to client-managed Claude Code sessions.
-- macOS: the shared Rust parser, SOCKS5 transport, and loopback relay pass CI on Apple Silicon. The `macos-client` Swift scaffold validates and tracks deployment state, while Network Extension enforcement, signing, notarization, and real Claude process interception remain unverified.
+- macOS: the shared Rust parser, SOCKS5 transport, loopback relay, Swift tests, and Swift release build pass CI on Apple Silicon. The `macos-client` scaffold validates and persists deployment state, while Network Extension enforcement, signing, notarization, and real Claude process interception remain unverified.
 - Provider acceptance: the previously tested static SOCKS5 address timed out at TCP. Authentication and exit identity remain unverified.
 - GitHub publishing: the public source repository and CI are active. Preview tag `v2.7.0-preview.10` published Windows, Rust, and Swift scaffold artifacts. No signed customer Release has been published, and GitHub CLI has no authenticated account on the build machine.
 - Preview tags matching `v*` now build Windows preview executables on a GitHub-hosted Windows runner, verify the macOS Rust core, attempt the Swift client scaffold checks on Apple Silicon, upload the Windows, Rust, and Swift artifacts when their jobs pass, and publish a prerelease. The workflow intentionally labels these artifacts as preview because signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, and the macOS customer client are still open.
