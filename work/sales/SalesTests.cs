@@ -79,6 +79,11 @@ internal static class SalesTests
             ProtectionServiceControlTests.Run();
             return;
         }
+        if (args.Length == 1 && args[0] == "--protection-service-run")
+        {
+            ProtectionServiceRunTests.Run();
+            return;
+        }
         if (args.Length == 2 && args[0] == "--protection-service-host")
         {
             ProtectionServiceHostTests.Run(args[1]);
