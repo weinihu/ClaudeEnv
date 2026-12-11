@@ -53,7 +53,11 @@ internal static class ProtectionBrokerChildOrchestrationTests
         {
             Called = true;
             Entered.Set();
-            if (Block) Release.Wait();
+            if (Block)
+            {
+                WaitHandle.WaitAny(new[] { Release.WaitHandle, stop.WaitHandle });
+                if (stop.IsCancellationRequested) throw new OperationCanceledException(stop);
+            }
             if (request.Kind != ProtectionAppContainerChildKind.Adapter || adapter == null)
                 throw new InvalidOperationException("The readiness callback received an invalid adapter.");
         }

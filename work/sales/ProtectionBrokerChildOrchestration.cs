@@ -76,6 +76,7 @@ internal sealed class ProtectionBrokerChildOrchestration : IDisposable
     private readonly ProtectionBrokerChildRequest request;
     private readonly IProtectionAppContainerChildLauncher launcher;
     private readonly IProtectionAdapterReadiness readiness;
+    private readonly CancellationTokenSource stopSignal = new CancellationTokenSource();
     private IProtectionBrokerProcess adapter;
     private IProtectionBrokerProcess claude;
     private bool prepared;
@@ -127,6 +128,7 @@ internal sealed class ProtectionBrokerChildOrchestration : IDisposable
                 throw new InvalidOperationException("The protected child orchestration is not available.");
             preparing = true;
         }
+        using (var linkedStop = CancellationTokenSource.CreateLinkedTokenSource(stop, stopSignal.Token))
         try
         {
             var adapterRequest = ProtectionAppContainerChildRequest.Create(
@@ -140,7 +142,9 @@ internal sealed class ProtectionBrokerChildOrchestration : IDisposable
                 if (adapterProcess == null) throw new InvalidOperationException("The adapter process was not created.");
                 adapter = adapterProcess;
             }
-            readiness.WaitForReady(adapterRequest, adapterProcess, stop);
+            linkedStop.Token.ThrowIfCancellationRequested();
+            readiness.WaitForReady(adapterRequest, adapterProcess, linkedStop.Token);
+            linkedStop.Token.ThrowIfCancellationRequested();
 
             var claudeRequest = ProtectionAppContainerChildRequest.Create(
                 ProtectionAppContainerChildKind.Claude, request.ClaudePath, request.WorkingDirectory,
@@ -193,6 +197,7 @@ internal sealed class ProtectionBrokerChildOrchestration : IDisposable
 
     internal void StopAndWait()
     {
+        stopSignal.Cancel();
         lock (sync)
         {
             while (stopping) Monitor.Wait(sync);
