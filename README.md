@@ -25,6 +25,8 @@ The verification script builds a standalone private-runtime preview and a local 
 
 To build the protected Windows runtime images for a packaging environment, pass `-ProtectionServiceOutput`, `-ProtectionBrokerOutput`, and `-ProtectionAdapterOutput` to `work/sales/build.ps1`. A customer setup helper additionally requires a publisher certificate thumbprint. That build signs the service, broker, adapter, and setup helper, embeds their SHA-256 manifests, and packages them under `%ProgramFiles%\ClaudeEnv` through the fixed UAC-approved installer.
 
+Before deploying on a customer Windows machine, run `work/sales/Test-CustomerReadiness.ps1 -Socks5Url 'socks5://user:password@host:port' -ClaudePath 'C:\path\to\claude.exe' -Json`. The output redacts SOCKS5 credentials and reports administrator elevation, package files, Authenticode status, service state, Claude path, and TCP reachability. Exit code `0` means the machine passed the preflight checks. Exit code `2` means deployment requirements remain unmet.
+
 ## Shared SOCKS5 parser core
 
 The Rust core in `src-tauri/` validates SOCKS5 URLs, zeroizes credential storage, checks RFC 1929 byte limits, and implements authenticated SOCKS5 TCP CONNECT with remote destination DNS, IPv4/IPv6 support, and a bounded setup deadline. An HTTP CONNECT relay binds only to `127.0.0.1`, requires a random per-session credential, forwards CONNECT through SOCKS5, and cancels active tunnels on shutdown. Fixtures cover authentication, DNS failure, malformed requests, and relay shutdown. Pinned Rust 1.100.1 CI and Windows source verification passed for commit `6f7f991`.
