@@ -38,6 +38,7 @@ internal sealed class SalesWindow : Form
     private readonly Button pasteCard = new Button();
     private readonly Button guardedBrowse = new Button { Name = "guarded-browse" };
     private readonly Button launchClaude = new Button { Name = "launch-managed-claude", Text = "受保护启动 Claude" };
+    private readonly Button launchDesktop = new Button { Name = "launch-managed-desktop", Text = "受保护启动 Desktop" };
     private readonly Button launchSettings = new Button { Name = "claude-launch-settings", Text = "启动配置" };
     private readonly Button testProxy = new Button { Name = "check-static-proxy", Text = "检测静态代理" };
     private readonly Button localCleanup = new Button { Name = "local-cleanup", Text = "清理本机 Claude" };
@@ -58,6 +59,7 @@ internal sealed class SalesWindow : Form
     private GuardedSession guardedSession;
     private PrivateMihomoRuntime privateRuntime;
     private ManagedClaudeSession managedClaude;
+    private bool managedDesktop;
     private Label guardStatus, claudeStatus;
     private Label proxyOverview, upstreamOverview, claudeOverview;
     private RunActivityView activity;
@@ -360,8 +362,12 @@ internal sealed class SalesWindow : Form
         column.Controls.Add(guardedBrowse);
         launchClaude.SetBounds(134, 388, 152, 36);
         DesktopTheme.Style(launchClaude, true);
-        launchClaude.Click += async (sender, args) => await OpenManagedClaude();
+        launchClaude.Click += async (sender, args) => await OpenManagedClaude(false);
         column.Controls.Add(launchClaude);
+        launchDesktop.SetBounds(0, 480, 152, 36);
+        DesktopTheme.Style(launchDesktop, false);
+        launchDesktop.Click += async (sender, args) => await OpenManagedClaude(true);
+        column.Controls.Add(launchDesktop);
         claudeStatus = TextAt(column, "Claude Code · 待启动", 0, 365, column.ClientSize.Width, 21, 9F, true);
         claudeStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         claudeStatus.Name = "managed-claude-status";
@@ -378,10 +384,13 @@ internal sealed class SalesWindow : Form
             if (managedClaude != null && managedClaude.Status != null)
             {
                 var ended = managedClaude.Status;
+                var product = managedDesktop ? "Claude Desktop" : "Claude Code";
                 managedClaude = null;
-                Set(claudeStatus, ended == ManagedClaudeSession.Completed ? ended : "Claude Code 已熔断 · " + ended,
+                managedDesktop = false;
+                Set(claudeStatus, ended == ManagedClaudeSession.Completed ? ended : product + " 已熔断 · " + ended,
                     ended == ManagedClaudeSession.Completed ? Muted : Warning);
                 launchClaude.Text = "受保护启动 Claude";
+                launchDesktop.Text = "受保护启动 Desktop";
                 SetOverview(claudeOverview, ended == ManagedClaudeSession.Completed ? "已结束" : "已熔断",
                     ended == ManagedClaudeSession.Completed ? Muted : Warning);
                 RecordActivity("Claude Code", ended == ManagedClaudeSession.Completed ? "正常结束" : "已熔断", ended);
@@ -564,7 +573,7 @@ internal sealed class SalesWindow : Form
             }
         }
         guardStatus.Visible = guardedBrowse.Visible = !needsCard;
-        launchClaude.Visible = claudeStatus.Visible = !needsCard && PrivateMihomoRuntime.Available;
+        launchClaude.Visible = launchDesktop.Visible = claudeStatus.Visible = !needsCard && PrivateMihomoRuntime.Available;
         launchSettings.Visible = !needsCard && PrivateMihomoRuntime.Available;
         testProxy.Visible = !needsCard;
         localCleanup.Left = needsCard ? 0 : 148;
@@ -828,16 +837,19 @@ internal sealed class SalesWindow : Form
         }
     }
 
-    private async Task OpenManagedClaude()
+    private async Task OpenManagedClaude(bool forceDesktop)
     {
         if (managedClaude != null)
         {
+            var product = managedDesktop ? "Claude Desktop" : "Claude Code";
             managedClaude.Dispose();
             managedClaude = null;
-            Set(claudeStatus, "Claude Code · 已停止", Muted);
+            managedDesktop = false;
+            Set(claudeStatus, product + " · 已停止", Muted);
             SetOverview(claudeOverview, "已停止", Muted);
-            RecordActivity("Claude Code", "手动停止", "已关闭会话及其专用代理。");
+            RecordActivity(product, "手动停止", "已关闭会话及其专用代理。");
             launchClaude.Text = "受保护启动 Claude";
+            launchDesktop.Text = "受保护启动 Desktop";
             if (state.ProxyEnvironment == null)
                 Set(environmentStatus, "启动 Claude Code 时自动配置会话代理", Muted);
             return;
@@ -846,10 +858,11 @@ internal sealed class SalesWindow : Form
         var editMode = formPanel.Visible;
         var address = editMode ? proxy.Text : state.Proxy;
         var token = state.Token;
-        launchSettings.Enabled = launchClaude.Enabled = guardedBrowse.Enabled = formPanel.Enabled = savedPanel.Enabled = apply.Enabled = false;
+        launchSettings.Enabled = launchClaude.Enabled = launchDesktop.Enabled = guardedBrowse.Enabled = formPanel.Enabled = savedPanel.Enabled = apply.Enabled = false;
         Set(claudeStatus, "Claude Code · 正在校验固定出口和 DNS", Ink);
         SetOverview(claudeOverview, "校验中", Ink);
         RecordActivity("Claude Code", "启动检查", "检查程序路径、工作目录、固定出口和 DNS。");
+        var launchedDesktop = forceDesktop;
         try
         {
             var endpoint = ExitEndpoint.Parse(address);
@@ -859,15 +872,20 @@ internal sealed class SalesWindow : Form
             var configuredFolder = state.ClaudeCodeWorkingDirectory;
             managedClaude = await Task.Run(() =>
             {
-                var desktop = false;
+                var desktop = forceDesktop;
                 string executable;
-                try { executable = ClaudeCodeLauncher.ResolveExecutable(configuredExe); }
+                try
+                {
+                    executable = desktop ? ClaudeCodeLauncher.ResolveDesktopExecutable(null) :
+                        ClaudeCodeLauncher.ResolveExecutable(configuredExe);
+                }
                 catch (IOException)
                 {
-                    if (!String.IsNullOrWhiteSpace(configuredExe)) throw;
+                    if (desktop || !String.IsNullOrWhiteSpace(configuredExe)) throw;
                     executable = ClaudeCodeLauncher.ResolveDesktopExecutable(null);
                     desktop = true;
                 }
+                launchedDesktop = desktop;
                 if (!desktop) ProtectionServiceDeployment.EnsureInstalled();
                 var workingDirectory = ClaudeCodeLauncher.ResolveWorkingDirectory(configuredFolder);
                 if (ClaudeCodeLauncher.HasLocalManagedProxy())
@@ -883,6 +901,7 @@ internal sealed class SalesWindow : Form
                         : ProtectedClaudeLauncher.Start(executable, workingDirectory,
                             claudeConfigDirectory, port, release));
             });
+            managedDesktop = launchedDesktop;
 
             var previousProxy = state.Proxy;
             var previousHash = state.GuardedProxyHash;
@@ -902,11 +921,12 @@ internal sealed class SalesWindow : Form
             showProxy.Checked = false;
             if (managedClaude.Status == null)
             {
-                Set(claudeStatus, "Claude Code 保护中 · JP · " + managedClaude.Exit, Teal);
+                Set(claudeStatus, (managedDesktop ? "Claude Desktop" : "Claude Code") + " 保护中 · JP · " + managedClaude.Exit, Teal);
                 SetOverview(claudeOverview, "保护中", Teal);
                 RecordActivity("Claude Code", "保护中", "代理端口 127.0.0.1:" + managedClaude.ProxyPort +
                     "。按 /status 查看 Claude Code 采用的代理。");
-                launchClaude.Text = "停止 Claude Code";
+                launchClaude.Text = managedDesktop ? "停止 Claude" : "停止 Claude Code";
+                launchDesktop.Text = managedDesktop ? "停止 Desktop" : "受保护启动 Desktop";
             }
             if (trialPolicy == null)
             {
@@ -923,24 +943,25 @@ internal sealed class SalesWindow : Form
             try { saveState(); }
             catch (Exception) { }
             SetSummary("需要激活", error.Message, Warning);
-            Set(claudeStatus, "Claude Code · 启动未通过", Warning);
+            Set(claudeStatus, "Claude · 启动未通过", Warning);
             SetOverview(claudeOverview, "需激活", Warning);
             RecordActivity("Claude Code", "需激活", "授权校验未通过。");
         }
         catch (Exception error)
         {
             if (managedClaude != null) { managedClaude.Dispose(); managedClaude = null; }
-            Set(claudeStatus, "Claude Code · 启动未通过", Warning);
+            Set(claudeStatus, "Claude · 启动未通过", Warning);
             SetOverview(claudeOverview, "启动失败", Warning);
             RecordActivity("Claude Code", "启动失败", "查看代理状态中的失败原因。");
             SetSummary("Claude Code 会话未建立", error is IOException || error is FormatException ?
                 error.Message : "请检查 Windows 原生版 Claude Code 和专用代理。", Warning);
             launchClaude.Text = "受保护启动 Claude";
+            launchDesktop.Text = "受保护启动 Desktop";
         }
         finally
         {
             LayoutState(editMode);
-            launchSettings.Enabled = launchClaude.Enabled = guardedBrowse.Enabled = formPanel.Enabled = savedPanel.Enabled = apply.Enabled = true;
+            launchSettings.Enabled = launchClaude.Enabled = launchDesktop.Enabled = guardedBrowse.Enabled = formPanel.Enabled = savedPanel.Enabled = apply.Enabled = true;
         }
     }
 
@@ -994,7 +1015,7 @@ internal sealed class SalesWindow : Form
         var editProxyMode = formPanel.Visible;
         apply.Enabled = false;
         guardedBrowse.Enabled = false;
-        launchClaude.Enabled = false;
+        launchClaude.Enabled = launchDesktop.Enabled = false;
         formPanel.Enabled = false;
         savedPanel.Enabled = false;
         apply.Text = "正在部署…";
@@ -1114,7 +1135,7 @@ internal sealed class SalesWindow : Form
             savedPanel.Enabled = true;
             apply.Enabled = true;
             guardedBrowse.Enabled = true;
-            launchClaude.Enabled = true;
+            launchClaude.Enabled = launchDesktop.Enabled = true;
             if (card.Visible && String.IsNullOrWhiteSpace(state.Token)) card.Focus();
             else if (proxy.Visible && status.ForeColor == Warning) proxy.Focus();
             else apply.Focus();
