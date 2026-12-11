@@ -123,6 +123,7 @@ jobs:
           swift test --package-path macos-client-artifact -v >> swift-test.log 2>&1
           artifact_test_status=$?
           if [ "$artifact_test_status" -ne 0 ]; then exit "$artifact_test_status"; fi
+          rm -rf macos-client-artifact/.build
           ditto -c -k --sequesterRsrc --keepParent macos-client-artifact ClaudeEnv-macOS-NetworkExtension-Source.zip
 
       - name: Upload macOS Swift diagnostics
