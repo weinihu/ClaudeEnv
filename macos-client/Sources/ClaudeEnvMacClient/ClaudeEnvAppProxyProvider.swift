@@ -95,7 +95,7 @@ private final class ClaudeEnvTCPRelay {
     }
 
     static func destination(from flow: NEAppProxyTCPFlow) -> (host: String, port: Int)? {
-        let remoteEndpoint: NWEndpoint = flow.remoteEndpoint
+        let remoteEndpoint: Network.NWEndpoint = flow.remoteEndpoint
         guard case let .hostPort(host, port) = remoteEndpoint else { return nil }
         let value = String(describing: host)
         let number = Int(port.rawValue)
