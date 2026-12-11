@@ -6,7 +6,7 @@ The package now contains a `NETunnelProviderManager` backend and an `NEAppProxyP
 
 A production macOS build still needs the matching Network Extension provider target, provider implementation that bridges app flows through SOCKS5, Apple entitlements, Developer ID signing, and notarization. Those platform integrations and real Claude process interception remain unverified until an Apple development environment runs the provider.
 
-Run on macOS with Swift 5.9 or newer. The GitHub macOS-15 runner currently verifies the package with Swift 6.1.2.
+Run on macOS with Swift 5.9 or newer. GitHub Actions verifies the package on macOS 15 Intel, while the shared Rust core matrix also covers macOS 15 Apple Silicon.
 
 ```sh
 swift test

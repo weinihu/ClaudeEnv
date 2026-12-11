@@ -41,7 +41,7 @@ jobs:
           path: dist
 
   macos-core:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - name: Check out source
