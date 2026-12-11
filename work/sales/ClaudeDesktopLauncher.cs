@@ -11,6 +11,12 @@ internal static class ClaudeDesktopLauncher
     internal static ManagedProcessJob Start(string executable, Uri proxy, string workingDirectory,
         Action<Action> release = null)
     {
+        return ManagedProcessJob.Start(CreateStartInfo(executable, proxy, workingDirectory),
+            newConsole: false, release: release);
+    }
+
+    internal static ProcessStartInfo CreateStartInfo(string executable, Uri proxy, string workingDirectory)
+    {
         if (String.IsNullOrWhiteSpace(executable) || !Path.IsPathRooted(executable) ||
             !String.Equals(Path.GetFileName(executable), "Claude.exe", StringComparison.OrdinalIgnoreCase) ||
             !File.Exists(executable))
@@ -36,6 +42,6 @@ internal static class ClaudeDesktopLauncher
         start.EnvironmentVariables["HTTPS_PROXY"] = proxyUrl;
         start.EnvironmentVariables["NO_PROXY"] = LoopbackBypass;
         start.EnvironmentVariables.Remove("ALL_PROXY");
-        return ManagedProcessJob.Start(start, newConsole: false, release: release);
+        return start;
     }
 }

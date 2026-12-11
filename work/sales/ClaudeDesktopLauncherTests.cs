@@ -20,6 +20,15 @@ internal static class ClaudeDesktopLauncherTests
                 StringComparison.OrdinalIgnoreCase), "desktop discovery missed Claude.exe");
             Check(String.Equals(ClaudeCodeLauncher.ResolveDesktopExecutable(executable), executable,
                 StringComparison.OrdinalIgnoreCase), "desktop resolver changed the executable path");
+            var start = ClaudeDesktopLauncher.CreateStartInfo(executable, new Uri("http://127.0.0.1:29365"), folder);
+            Check(start.EnvironmentVariables["HTTP_PROXY"] == "http://127.0.0.1:29365",
+                "desktop launcher did not set HTTP_PROXY");
+            Check(start.EnvironmentVariables["HTTPS_PROXY"] == "http://127.0.0.1:29365",
+                "desktop launcher did not set HTTPS_PROXY");
+            Check(start.EnvironmentVariables["NO_PROXY"] == "localhost,127.0.0.1,::1",
+                "desktop launcher did not set NO_PROXY");
+            Check(!start.EnvironmentVariables.ContainsKey("ALL_PROXY"),
+                "desktop launcher retained ALL_PROXY");
             Console.WriteLine("Claude Desktop discovery tests passed.");
         }
         finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
