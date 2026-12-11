@@ -37,7 +37,7 @@ Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --c
 
 Native Rust tests on Windows also need the MSVC linker (`link.exe`) and Windows SDK, available through Visual Studio Build Tools' C++ workload. This development host does not have those tools, so the full Rust tests run in the GitHub Windows workflow.
 
-The macOS customer-client scaffold is under `macos-client/`. It provides SOCKS5 endpoint validation, deploy/restore state transitions, and a fail-closed default backend. Run `swift test --package-path macos-client` on macOS 13 or newer. A production macOS build still requires a signed Network Extension target, Apple entitlements, Developer ID signing and notarization, and host integration that attaches enforcement to Claude processes. Those platform integrations and real Claude process interception remain unverified.
+The macOS customer client is under `macos-client/`. It provides SOCKS5 endpoint validation, persistent deploy/restore state, and a `NETunnelProviderManager` configuration backend with Claude app rules. Run `swift test --package-path macos-client` on macOS 13 or newer. A production macOS build still requires the matching Network Extension provider target, provider-side SOCKS5 flow bridging, Apple entitlements, Developer ID signing and notarization, and host integration that attaches enforcement to Claude processes. Those provider integrations and real Claude process interception remain unverified.
 
 ## Current release state
 

@@ -2,11 +2,18 @@
 
 This Swift Package provides the customer-facing state and SOCKS5 configuration boundary for macOS. The CLI supports `validate`, `deploy`, `restore`, and `status` commands. Protection state is persisted under `~/Library/Application Support/ClaudeEnv/state.json` so a restarted client can report the last known state and attempt recovery.
 
-The default backend is intentionally fail-closed. A production macOS build still needs an Apple Network Extension target, entitlements, Developer ID signing, notarization, and a host integration that attaches the extension to the Claude process boundary. Until those are supplied, `deploy` refuses to report `Protected`.
+The package now contains a `NETunnelProviderManager` backend. On macOS, `deploy` requires `CLAUDEENV_NETWORK_EXTENSION_BUNDLE_ID` and a comma-separated `CLAUDEENV_CLAUDE_BUNDLE_IDS` value. It writes a per-application Network Extension configuration, starts the provider, and only records `Protected` after the manager reports a connected tunnel. The default backend remains fail-closed when those values are absent.
+
+A production macOS build still needs the matching Network Extension provider target, provider implementation that bridges app flows through SOCKS5, Apple entitlements, Developer ID signing, and notarization. Those platform integrations and real Claude process interception remain unverified until an Apple development environment runs the provider.
 
 Run on macOS with Swift 5.9 or newer. The GitHub macOS-15 runner currently verifies the package with Swift 6.1.2.
 
 ```sh
 swift test
 swift run claudeenv-mac validate 'socks5://user:password@example.com:1080'
+
+# Example protected deployment after the signed provider is installed
+CLAUDEENV_NETWORK_EXTENSION_BUNDLE_ID='com.example.ClaudeEnv.NetworkExtension' \
+CLAUDEENV_CLAUDE_BUNDLE_IDS='com.anthropic.claude' \
+swift run claudeenv-mac deploy 'socks5://user:password@example.com:1080'
 ```
