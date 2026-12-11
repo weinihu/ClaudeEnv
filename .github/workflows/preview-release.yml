@@ -55,10 +55,24 @@ jobs:
           rust-src-dir: src-tauri
 
       - name: Verify macOS Rust core
+        shell: bash
         run: |
-          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-          cargo test --manifest-path src-tauri/Cargo.toml --locked
-          cargo build --manifest-path src-tauri/Cargo.toml --locked --release
+          set +e
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check 2>&1 | tee macos-core.log
+          fmt_status=${PIPESTATUS[0]}
+          cargo test --manifest-path src-tauri/Cargo.toml --locked 2>&1 | tee -a macos-core.log
+          test_status=${PIPESTATUS[0]}
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --release 2>&1 | tee -a macos-core.log
+          build_status=${PIPESTATUS[0]}
+          if [ "$fmt_status" -ne 0 ] || [ "$test_status" -ne 0 ] || [ "$build_status" -ne 0 ]; then exit 1; fi
+
+      - name: Upload macOS core diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Core-Log
+          path: macos-core.log
+          if-no-files-found: warn
 
       - name: Verify macOS client scaffold
         shell: bash
