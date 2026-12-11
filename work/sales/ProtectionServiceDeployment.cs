@@ -52,7 +52,9 @@ internal static class ProtectionServiceDeployment
             throw new InvalidOperationException("Windows Program Files 目录不可用。");
         var setup = Path.Combine(programFiles, "ClaudeEnv", "ClaudeEnvProtectionSetup.exe");
         if (!File.Exists(setup)) throw new InvalidOperationException("ClaudeEnv 服务安装程序不可用。请先安装已签名的服务包。");
-        if (probe.IsRunning(ServiceName)) return;
+        // Always invoke the signed helper. Its idempotent installer validates the
+        // exact service registration and embedded image digest before accepting a
+        // running service, so a same-named foreign service cannot bypass setup.
         if (runner.Run(setup, InstallAction) != 0) throw new InvalidOperationException("ClaudeEnv 服务安装失败。");
         if (!probe.IsRunning(ServiceName)) throw new InvalidOperationException("ClaudeEnv 服务安装后未运行。");
     }
