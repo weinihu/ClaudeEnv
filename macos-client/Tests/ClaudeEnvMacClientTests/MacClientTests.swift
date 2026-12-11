@@ -55,6 +55,20 @@ final class MacClientTests: XCTestCase {
             claudeBundleIdentifiers: []))
     }
 
+    func testSocks5ProviderConnectRequestUsesDomainAndNetworkByteOrder() throws {
+        let request = try MacSocks5ProviderProtocol.connectRequest(host: "claude.ai", port: 443)
+        XCTAssertEqual(Array(request), [
+            0x05, 0x01, 0x00, 0x03, 0x09,
+            0x63, 0x6c, 0x61, 0x75, 0x64, 0x65, 0x2e, 0x61, 0x69,
+            0x01, 0xbb
+        ])
+    }
+
+    func testSocks5ProviderRejectsOversizedDomain() throws {
+        XCTAssertThrowsError(try MacSocks5ProviderProtocol.connectRequest(
+            host: String(repeating: "a", count: 256), port: 443))
+    }
+
     func testHealthFailureNeverBecomesProtected() throws {
         let backend = FakeBackend()
         let controller = MacProtectionController(backend: backend)
