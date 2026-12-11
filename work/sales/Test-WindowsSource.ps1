@@ -47,7 +47,7 @@ try {
 
     foreach ($mode in @('--protected-host-protocol', '--adapter-tunnel-protocol', '--protected-connect-parser',
             '--protected-connect-listener', '--protected-wfp-policy', '--protected-control-pipe', '--protection-service-install',
-            '--protection-service-lifecycle')) {
+            '--protection-service-lifecycle', '--protection-service-recovery')) {
         Write-Host "Running Windows client fixture $mode"
         Invoke-CheckedProcess -Executable $clientTests -Arguments @($mode)
     }
