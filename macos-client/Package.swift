@@ -9,7 +9,11 @@ let package = Package(
         .executable(name: "claudeenv-mac", targets: ["ClaudeEnvMacCLI"])
     ],
     targets: [
-        .target(name: "ClaudeEnvMacClient"),
+        .target(
+            name: "ClaudeEnvMacClient",
+            linkerSettings: [
+                .linkedFramework("NetworkExtension", .when(platforms: [.macOS]))
+            ]),
         .executableTarget(name: "ClaudeEnvMacCLI", dependencies: ["ClaudeEnvMacClient"]),
         .testTarget(name: "ClaudeEnvMacClientTests", dependencies: ["ClaudeEnvMacClient"])
     ],

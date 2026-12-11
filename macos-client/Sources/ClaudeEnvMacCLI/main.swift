@@ -14,8 +14,25 @@ struct ClaudeEnvMacCLI {
                 print(try Socks5Endpoint.parse(arguments[1]).redactedDescription)
             case "deploy":
                 guard arguments.count == 2 else { throw MacProtectionError.invalidEndpoint("Usage: deploy socks5://host:port") }
+                #if os(macOS)
+                guard let providerBundleIdentifier = ProcessInfo.processInfo.environment["CLAUDEENV_NETWORK_EXTENSION_BUNDLE_ID"],
+                      !providerBundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let rawClaudeBundleIdentifiers = ProcessInfo.processInfo.environment["CLAUDEENV_CLAUDE_BUNDLE_IDS"] else {
+                    throw MacProtectionError.backendFailed("Set CLAUDEENV_NETWORK_EXTENSION_BUNDLE_ID and CLAUDEENV_CLAUDE_BUNDLE_IDS before deploying")
+                }
+                let claudeBundleIdentifiers = rawClaudeBundleIdentifiers
+                    .split(separator: ",")
+                    .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let backend = SystemNetworkExtensionBackend(
+                    providerBundleIdentifier: providerBundleIdentifier,
+                    claudeBundleIdentifiers: claudeBundleIdentifiers)
+                let controller = MacProtectionController(backend: backend)
+                try controller.deploy(endpoint: arguments[1]) { try backend.healthCheck() }
+                #else
                 let controller = MacProtectionController()
                 try controller.deploy(endpoint: arguments[1]) { false }
+                #endif
                 try store.write(controller.state)
                 print(controller.state)
             case "restore":

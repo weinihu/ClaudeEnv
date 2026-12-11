@@ -31,6 +31,30 @@ final class MacClientTests: XCTestCase {
         XCTAssertEqual(endpoint.redactedDescription, "socks5://[2001:db8::1]:50101")
     }
 
+    func testNetworkExtensionConfigurationCarriesEndpointWithoutRedactingCredentials() throws {
+        let endpoint = try Socks5Endpoint.parse("socks5://user:p%40ss@example.com:1080")
+        let configuration = try MacNetworkExtensionConfiguration(
+            endpoint: endpoint,
+            providerBundleIdentifier: "com.example.ClaudeEnv.NetworkExtension",
+            claudeBundleIdentifiers: ["com.anthropic.claude"])
+
+        XCTAssertEqual(configuration.providerBundleIdentifier, "com.example.ClaudeEnv.NetworkExtension")
+        XCTAssertEqual(configuration.claudeBundleIdentifiers, ["com.anthropic.claude"])
+        XCTAssertEqual(configuration.providerConfiguration["host"], "example.com")
+        XCTAssertEqual(configuration.providerConfiguration["port"], "1080")
+        XCTAssertEqual(configuration.providerConfiguration["username"], "user")
+        XCTAssertEqual(configuration.providerConfiguration["password"], "p@ss")
+        XCTAssertEqual(configuration.redactedEndpoint, "socks5://example.com:1080")
+    }
+
+    func testNetworkExtensionConfigurationRejectsEmptyProviderIdentifier() throws {
+        let endpoint = try Socks5Endpoint.parse("socks5://example.com:1080")
+        XCTAssertThrowsError(try MacNetworkExtensionConfiguration(
+            endpoint: endpoint,
+            providerBundleIdentifier: " ",
+            claudeBundleIdentifiers: []))
+    }
+
     func testHealthFailureNeverBecomesProtected() throws {
         let backend = FakeBackend()
         let controller = MacProtectionController(backend: backend)
