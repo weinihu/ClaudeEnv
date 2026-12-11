@@ -109,6 +109,10 @@ Review native struct layouts, persistent state ownership, cleanup order, process
 - Create: `work/sales/ProtectionService.cs`
 - Create: `work/sales/ProtectionServiceInstaller.cs`
 - Create: `work/sales/ProtectionServicePackage.cs`
+- Create: `work/sales/ProtectionServiceRunCoordinator.cs`
+- Create: `work/sales/ProtectionSessionJournal.cs`
+- Create: `work/sales/ProtectionSessionJournalStore.cs`
+- Create: `work/sales/ProtectionServiceRecoveryCoordinator.cs`
 - Create: `work/sales/WindowsProtectionServiceOperations.cs`
 - Create: `work/sales/ProtectionServiceFileStore.cs`
 - Create: `work/sales/ProtectionPipeServer.cs`
@@ -128,6 +132,7 @@ Review native struct layouts, persistent state ownership, cleanup order, process
 - `ProtectionHostClient.Start(string executable, string workingDirectory, string claudeConfigDirectory, int relayPort, Action<Action> authorizeResume)` connects to the service over a random pipe, sends a run token and validated launch paths, waits for `Prepared`, invokes `authorizeResume`, sends `Resume`, and returns an `IClaudeProcessLease` that sends `Stop` and closes the pipe on `Dispose`.
 - The service creates the AppContainer profile and user-owned ACL entries while impersonating the verified UI caller. It uses the corresponding WTS primary token with `CreateProcessAsUser` only to launch the broker, with handle inheritance disabled across sessions.
 - The broker control pipe is limited to the service and verified caller logon SID, and the service matches its kernel-reported peer PID to the retained broker process handle. The adapter and broker exchange bounded multiplexed data frames over inherited anonymous pipes. The adapter is the only inherited-pipe recipient.
+- `ProtectionServiceRunCoordinator` orders each run through `Starting`, `Prepared`, `Resuming`, `Running`, and `Stopped`. It only permits Claude resume after preparation, renews a monotonic heartbeat lease, and kills and waits for the broker before closing the dynamic permit and removing persistent WFP blocks. The strict journal format, protected ProgramData store, and cleanup-order coordinator are implemented. The `ServiceBase` still needs to persist a record before WFP mutation and invoke recovery on startup.
 
 - [x] **Step 1: Test named-pipe identity and token validation**
 
@@ -152,6 +157,8 @@ Use the signed service binary under `%ProgramFiles%\ClaudeEnv`, exact service na
 - [ ] **Step 5: Test startup, health resume, and disconnect**
 
 Verify the process remains suspended until the local relay and health lease pass, then resumes after `Resume`. Trip the existing health lease and verify the helper closes the process tree and relay. Close the UI pipe without `Stop` and verify the same cleanup.
+
+Completed substeps include fixtures for lifecycle ordering, monotonic lease renewal and expiry, resume failure, UI and broker disconnects, concurrent cleanup retry, strict per-run recovery journal parsing, atomic persistence, interrupted-write recovery, and WFP/profile/journal cleanup ordering. Step 5 remains open until these components are wired into the actual `ServiceBase`, authenticated UI and broker pipes, interactive-session token, process job, and service health monitor, then exercised with real service-controlled Claude startup and disconnect behavior.
 
 - [ ] **Step 6: Review the task**
 
