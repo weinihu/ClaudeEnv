@@ -3,11 +3,13 @@ import Foundation
 public struct MacNetworkExtensionConfiguration: Equatable, Sendable {
     public let providerBundleIdentifier: String
     public let claudeBundleIdentifiers: [String]
+    public let claudeDesignatedRequirements: [String: String]
     public let providerConfiguration: [String: String]
     public let redactedEndpoint: String
 
     public init(endpoint: Socks5Endpoint, providerBundleIdentifier: String,
-                claudeBundleIdentifiers: [String]) throws {
+                claudeBundleIdentifiers: [String],
+                claudeDesignatedRequirements: [String: String] = [:]) throws {
         let provider = providerBundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !provider.isEmpty else {
             throw MacProtectionError.backendFailed("Network Extension bundle identifier is required")
@@ -29,6 +31,11 @@ public struct MacNetworkExtensionConfiguration: Equatable, Sendable {
 
         self.providerBundleIdentifier = provider
         self.claudeBundleIdentifiers = applications
+        self.claudeDesignatedRequirements = Dictionary(uniqueKeysWithValues: applications.map { identifier in
+            let requirement = claudeDesignatedRequirements[identifier]
+                ?? "anchor apple generic and identifier \"\(identifier)\""
+            return (identifier, requirement)
+        })
         self.providerConfiguration = values
         self.redactedEndpoint = endpoint.redactedDescription
     }
@@ -63,8 +70,10 @@ public final class SystemNetworkExtensionBackend: MacNetworkExtensionBackend {
         tunnel.providerConfiguration = configuration.providerConfiguration
         manager.protocolConfiguration = tunnel
         manager.localizedDescription = "ClaudeEnv protected Claude traffic"
-        manager.appRules = configuration.claudeBundleIdentifiers.map {
-            NEAppRule(signingIdentifier: $0)
+        manager.appRules = configuration.claudeBundleIdentifiers.map { identifier in
+            NEAppRule(
+                signingIdentifier: identifier,
+                designatedRequirement: configuration.claudeDesignatedRequirements[identifier]!)
         }
         manager.isEnabled = true
 

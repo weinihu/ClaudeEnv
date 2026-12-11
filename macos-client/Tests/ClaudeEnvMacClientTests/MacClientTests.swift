@@ -40,6 +40,9 @@ final class MacClientTests: XCTestCase {
 
         XCTAssertEqual(configuration.providerBundleIdentifier, "com.example.ClaudeEnv.NetworkExtension")
         XCTAssertEqual(configuration.claudeBundleIdentifiers, ["com.anthropic.claude"])
+        XCTAssertEqual(
+            configuration.claudeDesignatedRequirements["com.anthropic.claude"],
+            "anchor apple generic and identifier \"com.anthropic.claude\"")
         XCTAssertEqual(configuration.providerConfiguration["host"], "example.com")
         XCTAssertEqual(configuration.providerConfiguration["port"], "1080")
         XCTAssertEqual(configuration.providerConfiguration["username"], "user")
