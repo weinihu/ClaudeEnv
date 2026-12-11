@@ -105,7 +105,7 @@ jobs:
             echo '```text' >> "$GITHUB_STEP_SUMMARY"
             tail -n 200 swift-test.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            diagnostic=$(tail -n 40 swift-test.log | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
+            diagnostic=$(grep -E 'error:|fatal error|Test Suite|failed|FAIL' swift-test.log | tail -n 20 | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
             echo "::error title=Swift test diagnostics::$diagnostic"
           fi
           swift build --package-path macos-client -c release -v 2>&1 | tee -a swift-test.log
