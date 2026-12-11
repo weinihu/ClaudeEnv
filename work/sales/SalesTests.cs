@@ -112,6 +112,7 @@ internal static class SalesTests
         if (args.Length == 1 && args[0] == "--protected-claude-launch")
         {
             ProtectedClaudeLauncherTests.Run();
+            ClaudeDesktopLauncherTests.Run();
             return;
         }
         if (args.Length == 1 && args[0] == "--protection-service-deployment")

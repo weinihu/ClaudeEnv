@@ -859,8 +859,16 @@ internal sealed class SalesWindow : Form
             var configuredFolder = state.ClaudeCodeWorkingDirectory;
             managedClaude = await Task.Run(() =>
             {
-                ProtectionServiceDeployment.EnsureInstalled();
-                var executable = ClaudeCodeLauncher.ResolveExecutable(configuredExe);
+                var desktop = false;
+                string executable;
+                try { executable = ClaudeCodeLauncher.ResolveExecutable(configuredExe); }
+                catch (IOException)
+                {
+                    if (!String.IsNullOrWhiteSpace(configuredExe)) throw;
+                    executable = ClaudeCodeLauncher.ResolveDesktopExecutable(null);
+                    desktop = true;
+                }
+                if (!desktop) ProtectionServiceDeployment.EnsureInstalled();
                 var workingDirectory = ClaudeCodeLauncher.ResolveWorkingDirectory(configuredFolder);
                 if (ClaudeCodeLauncher.HasLocalManagedProxy())
                     throw new IOException("检测到 Claude Code 托管代理配置，请联系管理员核对策略后再启动。");
@@ -870,8 +878,10 @@ internal sealed class SalesWindow : Form
                 var claudeConfigDirectory = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
                 return ManagedClaudeSession.Start(guard,
-                    (port, release) => ProtectedClaudeLauncher.Start(executable, workingDirectory,
-                        claudeConfigDirectory, port, release));
+                    (port, release) => desktop
+                        ? ClaudeDesktopLauncher.Start(executable, new Uri("http://127.0.0.1:" + port), workingDirectory, release)
+                        : ProtectedClaudeLauncher.Start(executable, workingDirectory,
+                            claudeConfigDirectory, port, release));
             });
 
             var previousProxy = state.Proxy;
