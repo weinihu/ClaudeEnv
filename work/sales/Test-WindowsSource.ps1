@@ -27,6 +27,11 @@ function Invoke-CheckedProcess {
 try {
     & (Join-Path $root 'Prepare-Source.ps1') -DownloadRuntime
 
+    foreach ($scriptPath in @((Join-Path $root 'Test-CustomerReadiness.ps1'), (Join-Path $root 'Build-CustomerPackage.ps1'))) {
+        [void][scriptblock]::Create([IO.File]::ReadAllText($scriptPath))
+    }
+    Write-Host 'Customer deployment script syntax=PASS'
+
     $nodeTests = Get-ChildItem -LiteralPath $root -File -Filter '*.test.mjs' |
         ForEach-Object { $_.FullName }
     Invoke-CheckedProcess -Executable $node -Arguments (@('--test') + $nodeTests)
