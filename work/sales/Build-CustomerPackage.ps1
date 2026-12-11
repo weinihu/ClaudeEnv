@@ -51,6 +51,20 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'package.json') -Encoding UTF8
 
+$installInstructions = @'
+# ClaudeEnv Windows customer package
+
+1. Run `ClaudeEnvProtectionSetup.exe install-protection-service` and approve the UAC prompt.
+2. Start `ClaudeEnv-Windows.exe`, activate the customer card, enter the SOCKS5 endpoint, and use the protected Claude launch action.
+3. To restore the machine, run `ClaudeEnvProtectionSetup.exe remove-protection-service` as administrator after stopping protected Claude sessions.
+
+The setup helper validates the embedded service, broker, adapter, signatures, and SHA-256 manifests before changing system state.
+'@
+Set-Content -LiteralPath (Join-Path $OutputDirectory 'INSTALL.md') -Value $installInstructions -Encoding UTF8
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\THIRD_PARTY_NOTICES.md') -PathType Leaf) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\THIRD_PARTY_NOTICES.md') -Destination $OutputDirectory
+}
+
 $archive = Join-Path (Split-Path -Parent $OutputDirectory) ((Split-Path -Leaf $OutputDirectory) + '.zip')
 if (Test-Path -LiteralPath $archive) { throw "The archive already exists: $archive" }
 Compress-Archive -Path (Join-Path $OutputDirectory '*') -DestinationPath $archive -CompressionLevel Optimal
