@@ -19,7 +19,7 @@ internal sealed class ProtectionServiceSessionHost
 
     internal static ProtectionServiceSessionHost CreateProduction()
     {
-        return new ProtectionServiceSessionHost(CreateUnavailableBroker, TimeSpan.FromSeconds(30));
+        return new ProtectionServiceSessionHost(ProtectionBrokerSessionFactory.CreateProduction, TimeSpan.FromSeconds(30));
     }
 
     internal Task Handle(Stream pipe, ProtectionPipePeerIdentity peer, byte[] runToken,
@@ -28,9 +28,4 @@ internal sealed class ProtectionServiceSessionHost
         return ProtectionServiceRunHandler.Handle(pipe, runToken, start, brokerFactory, healthLease, stop);
     }
 
-    private static IProtectionBrokerSession CreateUnavailableBroker(ProtectionHostMessage start)
-    {
-        throw new InvalidOperationException(
-            "The protected broker session host is not installed. Claude remains blocked until the signed broker is available.");
-    }
 }

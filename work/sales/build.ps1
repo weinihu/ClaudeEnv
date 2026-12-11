@@ -44,7 +44,7 @@ try {
         "$root\ProtectionPipePeerIdentity.cs", "$root\ProtectionPipeAuthenticator.cs",
         "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs",
         "$root\ProtectionServiceRunCoordinator.cs",
-        "$root\ProtectionServiceRunHandler.cs", "$root\ProtectionServiceSessionHost.cs", "$root\ProtectionBrokerLaunch.cs", "$root\ProtectionAppContainerLaunch.cs", "$root\ProtectionBrokerChildOrchestration.cs", "$root\ProtectionServiceControlServer.cs")
+        "$root\ProtectionServiceRunHandler.cs", "$root\ProtectionServiceSessionHost.cs", "$root\ProtectionBrokerLaunch.cs", "$root\ProtectionAppContainerLaunch.cs", "$root\ProtectionBrokerChildOrchestration.cs", "$root\ProtectionBrokerSessionAdapter.cs", "$root\ProtectionServiceControlServer.cs")
 
     function Build-ProtectionServiceImage {
         param([Parameter(Mandatory = $true)][string]$ServiceOutputPath)
@@ -136,7 +136,7 @@ try {
         }
         $testShared = @($shared) + @('/r:System.ServiceProcess.dll',
             "/resource:$mihomoRuntime,mihomo-runtime.zip", "/resource:$mihomoLicense,mihomo-runtime-LICENSE.txt")
-        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\ProtectionService.cs" "$root\ProtectionServiceRunHandler.cs" "$root\ProtectionServiceSessionHost.cs" "$root\ProtectionBrokerLaunch.cs" "$root\ProtectionAppContainerLaunch.cs" "$root\ProtectionBrokerChildOrchestration.cs" "$root\ProtectionServiceControlServer.cs" "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$root\ProtectionServiceHostTests.cs" "$root\ProtectionRelayTunnelTests.cs" "$root\ProtectionServiceControlTests.cs" "$root\ProtectionServiceRunTests.cs" "$root\ProtectionServiceRuntimeTests.cs" "$root\ProtectionBrokerLaunchTests.cs" "$root\ProtectionAppContainerLaunchTests.cs" "$root\ProtectionBrokerChildOrchestrationTests.cs" "$lib\BrowserProbe.cs"
+        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\ProtectionService.cs" "$root\ProtectionServiceRunHandler.cs" "$root\ProtectionServiceSessionHost.cs" "$root\ProtectionBrokerLaunch.cs" "$root\ProtectionAppContainerLaunch.cs" "$root\ProtectionBrokerChildOrchestration.cs" "$root\ProtectionBrokerSessionAdapter.cs" "$root\ProtectionServiceControlServer.cs" "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$root\ProtectionServiceHostTests.cs" "$root\ProtectionRelayTunnelTests.cs" "$root\ProtectionServiceControlTests.cs" "$root\ProtectionServiceRunTests.cs" "$root\ProtectionServiceRuntimeTests.cs" "$root\ProtectionBrokerLaunchTests.cs" "$root\ProtectionAppContainerLaunchTests.cs" "$root\ProtectionBrokerChildOrchestrationTests.cs" "$root\ProtectionBrokerSessionAdapterTests.cs" "$lib\BrowserProbe.cs"
         if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
     }
 } finally {

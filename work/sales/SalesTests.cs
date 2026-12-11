@@ -104,6 +104,11 @@ internal static class SalesTests
             ProtectionBrokerChildOrchestrationTests.Run();
             return;
         }
+        if (args.Length == 1 && args[0] == "--protection-broker-session-adapter")
+        {
+            ProtectionBrokerSessionAdapterTests.Run();
+            return;
+        }
         if (args.Length == 2 && args[0] == "--protection-service-host")
         {
             ProtectionServiceHostTests.Run(args[1]);
