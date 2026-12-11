@@ -28,7 +28,9 @@ jobs:
           .\work\sales\Prepare-Source.ps1 -DownloadRuntime
           .\work\sales\build.ps1 -StandaloneTrial -PrivateRuntimePreview `
             -Output (Join-Path (Get-Location) 'dist\ClaudeEnv-Windows-Preview.exe') `
-            -ProtectionServiceOutput (Join-Path (Get-Location) 'dist\ClaudeEnvProtection-Preview.exe')
+            -ProtectionServiceOutput (Join-Path (Get-Location) 'dist\ClaudeEnvProtection-Preview.exe') `
+            -ProtectionBrokerOutput (Join-Path (Get-Location) 'dist\ClaudeEnvBroker-Preview.exe') `
+            -ProtectionAdapterOutput (Join-Path (Get-Location) 'dist\ClaudeEnvAdapter-Preview.exe')
           if ($LASTEXITCODE -ne 0) { throw "Windows preview build failed with exit code $LASTEXITCODE." }
           Get-FileHash dist\*.exe -Algorithm SHA256 | Format-Table | Out-File dist\SHA256SUMS.txt
 
@@ -108,4 +110,4 @@ jobs:
             release/ClaudeEnv-macOS-Rust-Core/*
             release/ClaudeEnv-macOS-Client-Scaffold/*
           body: |
-            This is a preview artifact release. Windows Authenticode signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, and the macOS customer client/Network Extension are not included in this release.
+            This is a preview artifact release. Windows Authenticode signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, and the macOS customer client/Network Extension are not included in this release. The Windows preview includes unsigned service, broker, and adapter images for internal testing only.
