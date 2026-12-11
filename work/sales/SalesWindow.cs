@@ -859,6 +859,7 @@ internal sealed class SalesWindow : Form
             var configuredFolder = state.ClaudeCodeWorkingDirectory;
             managedClaude = await Task.Run(() =>
             {
+                ProtectionServiceDeployment.EnsureInstalled();
                 var executable = ClaudeCodeLauncher.ResolveExecutable(configuredExe);
                 var workingDirectory = ClaudeCodeLauncher.ResolveWorkingDirectory(configuredFolder);
                 if (ClaudeCodeLauncher.HasLocalManagedProxy())
@@ -866,8 +867,11 @@ internal sealed class SalesWindow : Form
                 var policy = trialPolicy;
                 if (policy == null) using (var client = new LicenseClient()) policy = client.Check(token);
                 var guard = GuardedSession.Start(PrivateMihomoRuntime.Start(endpoint, policy), expected);
+                var claudeConfigDirectory = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
                 return ManagedClaudeSession.Start(guard,
-                    (port, release) => ClaudeCodeLauncher.Start(executable, new Uri("http://127.0.0.1:" + port), workingDirectory, release));
+                    (port, release) => ProtectedClaudeLauncher.Start(executable, workingDirectory,
+                        claudeConfigDirectory, port, release));
             });
 
             var previousProxy = state.Proxy;

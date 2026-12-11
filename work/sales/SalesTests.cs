@@ -109,6 +109,16 @@ internal static class SalesTests
             ProtectionBrokerSessionAdapterTests.Run();
             return;
         }
+        if (args.Length == 1 && args[0] == "--protected-claude-launch")
+        {
+            ProtectedClaudeLauncherTests.Run();
+            return;
+        }
+        if (args.Length == 1 && args[0] == "--protection-service-deployment")
+        {
+            ProtectionServiceDeploymentTests.Run();
+            return;
+        }
         if (args.Length == 2 && args[0] == "--protection-service-host")
         {
             ProtectionServiceHostTests.Run(args[1]);
