@@ -100,6 +100,12 @@ jobs:
           set +e
           swift test --package-path macos-client -v 2>&1 | tee swift-test.log
           test_status=${PIPESTATUS[0]}
+          if [ "$test_status" -ne 0 ]; then
+            echo '## Swift test diagnostics' >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 200 swift-test.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
           swift build --package-path macos-client -c release -v 2>&1 | tee -a swift-test.log
           build_status=${PIPESTATUS[0]}
           if [ "$test_status" -ne 0 ] || [ "$build_status" -ne 0 ]; then exit 1; fi
