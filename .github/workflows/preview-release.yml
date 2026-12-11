@@ -98,6 +98,8 @@ jobs:
         shell: bash
         run: |
           set +e
+          plutil -lint macos-client/NetworkExtension/Info.plist || exit 1
+          plutil -lint macos-client/NetworkExtension/ClaudeEnvNetworkExtension.entitlements || exit 1
           swift test --package-path macos-client -v 2>&1 | tee swift-test.log
           test_status=${PIPESTATUS[0]}
           if [ "$test_status" -ne 0 ]; then
@@ -111,6 +113,14 @@ jobs:
           swift build --package-path macos-client -c release -v 2>&1 | tee -a swift-test.log
           build_status=${PIPESTATUS[0]}
           if [ "$test_status" -ne 0 ] || [ "$build_status" -ne 0 ]; then exit 1; fi
+          mkdir -p macos-client-artifact/NetworkExtension macos-client-artifact/Sources
+          cp macos-client/.build/release/claudeenv-mac macos-client-artifact/
+          cp macos-client/README.md macos-client-artifact/
+          cp macos-client/Package.swift macos-client-artifact/
+          cp macos-client/NetworkExtension/* macos-client-artifact/NetworkExtension/
+          cp macos-client/Sources/ClaudeEnvMacClient/ClaudeEnvAppProxyProvider.swift macos-client-artifact/Sources/
+          cp macos-client/Sources/ClaudeEnvMacClient/MacSocks5ProviderProtocol.swift macos-client-artifact/Sources/
+          ditto -c -k --sequesterRsrc --keepParent macos-client-artifact ClaudeEnv-macOS-NetworkExtension-Source.zip
 
       - name: Upload macOS Swift diagnostics
         if: always()
@@ -133,7 +143,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ClaudeEnv-macOS-Client-Scaffold
-          path: macos-client/.build/release/claudeenv-mac
+          path: |
+            macos-client/.build/release/claudeenv-mac
+            ClaudeEnv-macOS-NetworkExtension-Source.zip
           if-no-files-found: error
 
   publish:
@@ -169,4 +181,4 @@ jobs:
             release/ClaudeEnv-macOS-Rust-Core/*
             release/ClaudeEnv-macOS-Client-Scaffold/*
           body: |
-            This is a preview artifact release. Windows Authenticode signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, and the macOS customer client/Network Extension are not included in this release. The Windows preview includes unsigned service, broker, and adapter images for internal testing only.
+            This is a preview artifact release. Windows Authenticode signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, Apple signing/notarization, and real customer traffic acceptance are not included in this release. The macOS artifact includes the CLI, provider source, Info.plist, and entitlement template. The Windows preview includes unsigned service, broker, and adapter images for internal testing only.
