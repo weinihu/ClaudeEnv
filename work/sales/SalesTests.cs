@@ -99,6 +99,11 @@ internal static class SalesTests
             ProtectionAppContainerLaunchTests.Run();
             return;
         }
+        if (args.Length == 1 && args[0] == "--protection-broker-orchestration")
+        {
+            ProtectionBrokerChildOrchestrationTests.Run();
+            return;
+        }
         if (args.Length == 2 && args[0] == "--protection-service-host")
         {
             ProtectionServiceHostTests.Run(args[1]);
