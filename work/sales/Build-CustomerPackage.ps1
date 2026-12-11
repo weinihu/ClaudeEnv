@@ -37,20 +37,6 @@ foreach ($file in $files) {
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Customer package file was not produced: $file" }
 }
 
-$hashLines = foreach ($file in $files) {
-    $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $([IO.Path]::GetFileName($file))"
-}
-[IO.File]::WriteAllLines((Join-Path $OutputDirectory 'SHA256SUMS.txt'), $hashLines, [Text.Encoding]::ASCII)
-
-$manifest = [ordered]@{
-    package = 'ClaudeEnv Windows customer package'
-    licenseOrigin = $LicenseUrl.GetLeftPart([UriPartial]::Authority) + '/'
-    publisherThumbprint = $PublisherThumbprint.ToUpperInvariant()
-    files = @($files | ForEach-Object { [IO.Path]::GetFileName($_) })
-}
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'package.json') -Encoding UTF8
-
 $installInstructions = @'
 # ClaudeEnv Windows customer package
 
@@ -82,6 +68,23 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory 'Restore-ClaudeEnv.cmd') -V
 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\THIRD_PARTY_NOTICES.md') -PathType Leaf) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\THIRD_PARTY_NOTICES.md') -Destination $OutputDirectory
 }
+
+$packageFiles = @(Get-ChildItem -LiteralPath $OutputDirectory -File |
+    Where-Object { $_.Name -notin @('SHA256SUMS.txt', 'package.json') } |
+    Sort-Object Name)
+$hashLines = foreach ($file in $packageFiles) {
+    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $($file.Name)"
+}
+[IO.File]::WriteAllLines((Join-Path $OutputDirectory 'SHA256SUMS.txt'), $hashLines, [Text.Encoding]::ASCII)
+
+$manifest = [ordered]@{
+    package = 'ClaudeEnv Windows customer package'
+    licenseOrigin = $LicenseUrl.GetLeftPart([UriPartial]::Authority) + '/'
+    publisherThumbprint = $PublisherThumbprint.ToUpperInvariant()
+    files = @($packageFiles | ForEach-Object Name)
+}
+$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'package.json') -Encoding UTF8
 
 $archive = Join-Path (Split-Path -Parent $OutputDirectory) ((Split-Path -Leaf $OutputDirectory) + '.zip')
 if (Test-Path -LiteralPath $archive) { throw "The archive already exists: $archive" }
