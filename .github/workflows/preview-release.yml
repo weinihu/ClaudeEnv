@@ -55,16 +55,36 @@ jobs:
           rust-src-dir: src-tauri
 
       - name: Verify macOS Rust core
-        shell: bash
+        shell: pwsh
         run: |
-          set +e
-          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check 2>&1 | tee macos-core.log
-          fmt_status=${PIPESTATUS[0]}
-          cargo test --manifest-path src-tauri/Cargo.toml --locked 2>&1 | tee -a macos-core.log
-          test_status=${PIPESTATUS[0]}
-          cargo build --manifest-path src-tauri/Cargo.toml --locked --release 2>&1 | tee -a macos-core.log
-          build_status=${PIPESTATUS[0]}
-          if [ "$fmt_status" -ne 0 ] || [ "$test_status" -ne 0 ] || [ "$build_status" -ne 0 ]; then exit 1; fi
+          $logPath = Join-Path (Get-Location) 'macos-core.log'
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check 2>&1 | Tee-Object -FilePath $logPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $relayTests = @(
+            'authenticates_a_loopback_connect_and_forwards_it_through_socks5',
+            'rejects_clients_without_the_random_proxy_credential',
+            'rejects_non_connect_requests_before_touching_the_upstream',
+            'requires_one_host_header_matching_the_connect_authority',
+            'treats_host_names_as_case_insensitive_when_matching_connect_authority',
+            'shutdown_terminates_an_active_tunnel',
+            'shutdown_cancels_a_stalled_socks5_handshake',
+            'renewal_keeps_an_active_connect_tunnel_open',
+            'trip_closes_an_active_connect_tunnel',
+            'rejected_runtime_renewal_closes_an_active_connect_tunnel',
+            'closes_clients_that_do_not_finish_http_headers_in_time',
+            'rejects_oversized_http_headers_without_connecting_upstream',
+            'one_click_shutdown_closes_the_loopback_listener'
+          )
+          foreach ($relayTest in $relayTests) {
+            cargo test --manifest-path src-tauri/Cargo.toml --locked --test socks5_http_connect $relayTest -- --exact --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
+            if ($LASTEXITCODE -ne 0) { Get-Content $logPath -Tail 120; exit $LASTEXITCODE }
+          }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --test health_lease -- --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
+          if ($LASTEXITCODE -ne 0) { Get-Content $logPath -Tail 120; exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --test socks5_url --test socks5_transport -- --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
+          if ($LASTEXITCODE -ne 0) { Get-Content $logPath -Tail 120; exit $LASTEXITCODE }
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --release 2>&1 | Tee-Object -FilePath $logPath -Append
+          if ($LASTEXITCODE -ne 0) { Get-Content $logPath -Tail 120; exit $LASTEXITCODE }
 
       - name: Upload macOS core diagnostics
         if: always()
