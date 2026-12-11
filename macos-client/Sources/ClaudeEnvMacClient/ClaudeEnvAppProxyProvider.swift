@@ -95,10 +95,9 @@ private final class ClaudeEnvTCPRelay {
     }
 
     static func destination(from flow: NEAppProxyTCPFlow) -> (host: String, port: Int)? {
-        let remoteEndpoint: NetworkExtension.NWEndpoint = flow.remoteEndpoint
-        guard case let .hostPort(host, port) = remoteEndpoint else { return nil }
-        let value = String(describing: host)
-        let number = Int(port.rawValue)
+        guard let remoteEndpoint = flow.remoteEndpoint as? NWHostEndpoint,
+              let number = Int(remoteEndpoint.port) else { return nil }
+        let value = remoteEndpoint.hostname
         guard !value.isEmpty, (1...65535).contains(number) else { return nil }
         return (value, number)
     }
