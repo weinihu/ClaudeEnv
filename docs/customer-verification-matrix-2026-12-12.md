@@ -14,7 +14,7 @@
 | Windows 客户包完整性 | `Test-CustomerPackage.ps1` 校验必需文件、清单覆盖、全部 SHA-256、第三方声明和可选 Authenticode 发布者；Windows source verification 还验证额外文件会被拒绝 |
 | macOS Rust SOCKS5 核心和 Swift 客户端 | GitHub macOS runner 通过 |
 | macOS provider 源码编译 | `NEAppProxyProvider`、SOCKS5 flow relay、失败熔断代码通过 macOS CI 编译 |
-| macOS 预览构件 | Preview 38 发布 Windows、Rust、Swift 和完整 Network Extension 源码压缩包；已下载检查，压缩包仅含 20 个预期源码、测试、模板和 CLI 条目 |
+| macOS 预览构件 | Preview 39 发布 Windows、Rust、Swift 和完整 Network Extension 源码压缩包；已下载检查，压缩包含 22 个预期源码、测试、Keychain entitlement 模板和 CLI 条目 |
 | macOS 凭据边界 | Swift CI 通过 Keychain credential store、引用化 provider 配置和 host/provider entitlement 模板检查；真实签名 access group 仍需 Apple 环境验收 |
 
 ## 仍需客户环境验证
