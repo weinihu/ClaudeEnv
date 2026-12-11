@@ -24,6 +24,7 @@ internal static class ProtectionAppContainerLaunchTests
         internal int TerminateCalls;
         internal int WaitCalls;
         internal int CloseCalls;
+        internal int ExitCodeCalls;
         internal bool FailAssignment;
         internal bool FailResume;
         internal int WaitTimeoutsRemaining;
@@ -44,7 +45,13 @@ internal static class ProtectionAppContainerLaunchTests
         }
 
         public uint ResumeThread(IntPtr thread) { return FailResume ? UInt32.MaxValue : 0; }
-        public bool GetExitCodeProcess(IntPtr process, out uint exitCode) { exitCode = 259; return true; }
+        public bool GetExitCodeProcess(IntPtr process, out uint exitCode)
+        {
+            ExitCodeCalls++;
+            if (CloseCalls > 0) throw new InvalidOperationException("The exit query used a closed process handle.");
+            exitCode = 259;
+            return true;
+        }
         public void TerminateProcess(IntPtr process, uint exitCode) { TerminateCalls++; }
         public uint WaitForSingleObject(IntPtr process, uint milliseconds)
         {
@@ -79,6 +86,7 @@ internal static class ProtectionAppContainerLaunchTests
         child.StopAndWait();
         Check(api.TerminateCalls == 1 && api.WaitCalls == 1 && api.CloseCalls == 2,
             "stopping the child terminates, waits, and closes its process handles");
+        Check(child.HasExited, "a stopped child reports exited without querying a closed process handle");
 
         var claudeRequest = ProtectionAppContainerChildRequest.Create(
             ProtectionAppContainerChildKind.Claude, @"C:\fixture\claude.exe", @"C:\fixture",

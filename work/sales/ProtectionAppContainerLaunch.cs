@@ -197,11 +197,14 @@ internal sealed class ProtectionAppContainerChildProcess : IProtectionBrokerProc
     {
         get
         {
-            IntPtr current;
-            lock (sync) current = process;
-            if (current == IntPtr.Zero) return true;
-            uint exitCode;
-            return !api.GetExitCodeProcess(current, out exitCode) || exitCode != StillActive;
+            lock (sync)
+            {
+                if (stopped) return true;
+                var current = process;
+                if (current == IntPtr.Zero) return true;
+                uint exitCode;
+                return !api.GetExitCodeProcess(current, out exitCode) || exitCode != StillActive;
+            }
         }
     }
 
