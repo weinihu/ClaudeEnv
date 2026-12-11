@@ -26,13 +26,30 @@ internal static class ProtectionServiceRunHandler
         CancellationToken stop)
     {
         if (prepare == null) throw new ArgumentNullException("prepare");
-        return Handle(control, runToken, start,
-            (request, cancellation) => prepare(request), healthLease, stop);
+        return HandleCore(control, runToken, start,
+            (request, peer, cancellation) => prepare(request), null, healthLease, stop);
     }
 
     internal static Task Handle(Stream control, byte[] runToken, ProtectionHostMessage start,
         Func<ProtectionHostMessage, CancellationToken, IProtectionBrokerSession> prepare,
         TimeSpan healthLease, CancellationToken stop)
+    {
+        if (prepare == null) throw new ArgumentNullException("prepare");
+        return HandleCore(control, runToken, start,
+            (request, peer, cancellation) => prepare(request, cancellation), null, healthLease, stop);
+    }
+
+    internal static Task Handle(Stream control, byte[] runToken, ProtectionHostMessage start,
+        Func<ProtectionHostMessage, ProtectionPipePeerIdentity, CancellationToken, IProtectionBrokerSession> prepare,
+        ProtectionPipePeerIdentity peer, TimeSpan healthLease, CancellationToken stop)
+    {
+        if (prepare == null) throw new ArgumentNullException("prepare");
+        return HandleCore(control, runToken, start, prepare, peer, healthLease, stop);
+    }
+
+    private static Task HandleCore(Stream control, byte[] runToken, ProtectionHostMessage start,
+        Func<ProtectionHostMessage, ProtectionPipePeerIdentity, CancellationToken, IProtectionBrokerSession> prepare,
+        ProtectionPipePeerIdentity peer, TimeSpan healthLease, CancellationToken stop)
     {
         if (control == null) throw new ArgumentNullException("control");
         if (!control.CanRead || !control.CanWrite)
@@ -44,12 +61,13 @@ internal static class ProtectionServiceRunHandler
         if (prepare == null) throw new ArgumentNullException("prepare");
         if (healthLease <= TimeSpan.Zero) throw new ArgumentOutOfRangeException("healthLease");
 
-        return Task.Factory.StartNew(() => Run(control, runToken, start, prepare, healthLease, stop),
+        return Task.Factory.StartNew(() => Run(control, runToken, start, prepare, peer, healthLease, stop),
             CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     private static void Run(Stream control, byte[] runToken, ProtectionHostMessage start,
-        Func<ProtectionHostMessage, CancellationToken, IProtectionBrokerSession> prepare, TimeSpan healthLease,
+        Func<ProtectionHostMessage, ProtectionPipePeerIdentity, CancellationToken, IProtectionBrokerSession> prepare,
+        ProtectionPipePeerIdentity peer, TimeSpan healthLease,
         CancellationToken stop)
     {
         IProtectionBrokerSession broker = null;
@@ -65,7 +83,7 @@ internal static class ProtectionServiceRunHandler
         {
             try
             {
-                broker = prepare(start, stop);
+                broker = prepare(start, peer, stop);
                 if (broker == null) throw new InvalidOperationException("The protected broker was not created.");
                 coordinator = ProtectionServiceRunCoordinator.Create(broker.StopAndWait, broker.CloseDynamicPermit,
                     broker.RemovePersistentState, healthLease);

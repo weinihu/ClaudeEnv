@@ -19,9 +19,13 @@ internal sealed class ProtectionHostMessage
     internal string ErrorCode { get; private set; }
     internal string Message { get; private set; }
     internal string AppContainerSid { get; private set; }
+    internal string Executable { get; private set; }
+    internal string WorkingDirectory { get; private set; }
+    internal string ClaudeConfigDirectory { get; private set; }
     internal int AdapterProcessId { get; private set; }
     internal int ClaudeProcessId { get; private set; }
     internal int AdapterPort { get; private set; }
+    internal int RelayPort { get; private set; }
     internal string[] PolicyIds { get; private set; }
 
     private ProtectionHostMessage(string command, Dictionary<string, object> fields)
@@ -32,9 +36,13 @@ internal sealed class ProtectionHostMessage
         ErrorCode = fields.ContainsKey("code") ? (string)fields["code"] : null;
         Message = fields.ContainsKey("message") ? (string)fields["message"] : null;
         AppContainerSid = fields.ContainsKey("appContainerSid") ? (string)fields["appContainerSid"] : null;
+        Executable = fields.ContainsKey("executable") ? (string)fields["executable"] : null;
+        WorkingDirectory = fields.ContainsKey("workingDirectory") ? (string)fields["workingDirectory"] : null;
+        ClaudeConfigDirectory = fields.ContainsKey("claudeConfigDirectory") ? (string)fields["claudeConfigDirectory"] : null;
         AdapterProcessId = ReadInteger(fields, "adapterProcessId");
         ClaudeProcessId = ReadInteger(fields, "claudeProcessId");
         AdapterPort = ReadInteger(fields, "adapterPort");
+        RelayPort = ReadInteger(fields, "relayPort");
         PolicyIds = fields.ContainsKey("policyIds") ? ((List<string>)fields["policyIds"]).ToArray() : new string[0];
     }
 

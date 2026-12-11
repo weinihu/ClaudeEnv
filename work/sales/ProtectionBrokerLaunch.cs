@@ -32,7 +32,7 @@ internal sealed class ProtectionBrokerLaunchRequest
 
     private ProtectionBrokerLaunchRequest(string brokerExecutablePath, string workingDirectory,
         string appContainerSid, int adapterPort, int relayPort, int userSessionId, IntPtr userToken,
-        IntPtr[] adapterInheritedHandles, IntPtr[] claudeInheritedHandles)
+        IntPtr[] adapterInheritedHandles, IntPtr[] claudeInheritedHandles, string arguments)
     {
         BrokerExecutablePath = brokerExecutablePath;
         WorkingDirectory = workingDirectory;
@@ -41,6 +41,7 @@ internal sealed class ProtectionBrokerLaunchRequest
         RelayPort = relayPort;
         UserSessionId = userSessionId;
         UserToken = userToken;
+        Arguments = arguments ?? String.Empty;
         this.adapterInheritedHandles = (IntPtr[])adapterInheritedHandles.Clone();
         this.claudeInheritedHandles = (IntPtr[])claudeInheritedHandles.Clone();
     }
@@ -52,12 +53,21 @@ internal sealed class ProtectionBrokerLaunchRequest
     public int RelayPort { get; private set; }
     public int UserSessionId { get; private set; }
     public IntPtr UserToken { get; private set; }
+    public string Arguments { get; private set; }
     public IntPtr[] AdapterInheritedHandles { get { return (IntPtr[])adapterInheritedHandles.Clone(); } }
     public IntPtr[] ClaudeInheritedHandles { get { return (IntPtr[])claudeInheritedHandles.Clone(); } }
 
     internal static ProtectionBrokerLaunchRequest Create(string brokerExecutablePath, string workingDirectory,
         string appContainerSid, int adapterPort, int relayPort, int userSessionId, IntPtr userToken,
         IntPtr[] adapterInheritedHandles, IntPtr[] claudeInheritedHandles)
+    {
+        return Create(brokerExecutablePath, workingDirectory, appContainerSid, adapterPort, relayPort,
+            userSessionId, userToken, adapterInheritedHandles, claudeInheritedHandles, null);
+    }
+
+    internal static ProtectionBrokerLaunchRequest Create(string brokerExecutablePath, string workingDirectory,
+        string appContainerSid, int adapterPort, int relayPort, int userSessionId, IntPtr userToken,
+        IntPtr[] adapterInheritedHandles, IntPtr[] claudeInheritedHandles, string arguments)
     {
         if (String.IsNullOrWhiteSpace(brokerExecutablePath) || !Path.IsPathRooted(brokerExecutablePath))
             throw new ArgumentException("The signed broker executable path must be absolute.", "brokerExecutablePath");
@@ -76,9 +86,38 @@ internal sealed class ProtectionBrokerLaunchRequest
         ValidateAppContainerSid(appContainerSid);
         ValidateHandles(adapterInheritedHandles, 2, "adapterInheritedHandles");
         ValidateHandles(claudeInheritedHandles, 0, "claudeInheritedHandles");
+        if (arguments != null && (arguments.Length > 32768 || arguments.IndexOf('\0') >= 0))
+            throw new ArgumentException("The broker command-line arguments are invalid.", "arguments");
+        if (arguments != null)
+            foreach (var character in arguments)
+                if (Char.IsControl(character) && character != ' ' && character != '\t')
+                    throw new ArgumentException("The broker command-line arguments are invalid.", "arguments");
         return new ProtectionBrokerLaunchRequest(Path.GetFullPath(brokerExecutablePath),
             Path.GetFullPath(workingDirectory), new SecurityIdentifier(appContainerSid).Value,
-            adapterPort, relayPort, userSessionId, userToken, adapterInheritedHandles, claudeInheritedHandles);
+            adapterPort, relayPort, userSessionId, userToken, adapterInheritedHandles, claudeInheritedHandles,
+            arguments);
+    }
+
+    internal static ProtectionBrokerLaunchRequest CreateForBroker(string brokerExecutablePath, string workingDirectory,
+        string appContainerSid, int adapterPort, int relayPort, int userSessionId, IntPtr userToken,
+        string arguments)
+    {
+        if (String.IsNullOrWhiteSpace(brokerExecutablePath) || !Path.IsPathRooted(brokerExecutablePath) ||
+            brokerExecutablePath.IndexOfAny(new[] { '\0', '"', '<', '>', '|', '*', '?' }) >= 0)
+            throw new ArgumentException("The signed broker executable path must be absolute.", "brokerExecutablePath");
+        if (String.IsNullOrWhiteSpace(workingDirectory) || !Path.IsPathRooted(workingDirectory) ||
+            workingDirectory.IndexOfAny(new[] { '\0', '"', '<', '>', '|', '*', '?' }) >= 0)
+            throw new ArgumentException("The broker working directory must be absolute and safe.", "workingDirectory");
+        if (adapterPort < 1 || adapterPort > UInt16.MaxValue) throw new ArgumentOutOfRangeException("adapterPort");
+        if (relayPort < 1 || relayPort > UInt16.MaxValue) throw new ArgumentOutOfRangeException("relayPort");
+        if (userSessionId < 1) throw new ArgumentOutOfRangeException("userSessionId");
+        if (userToken == IntPtr.Zero) throw new ArgumentException("A verified interactive user token is required.", "userToken");
+        ValidateAppContainerSid(appContainerSid);
+        if (arguments != null && (arguments.Length > 32768 || arguments.IndexOf('\0') >= 0))
+            throw new ArgumentException("The broker command-line arguments are invalid.", "arguments");
+        return new ProtectionBrokerLaunchRequest(Path.GetFullPath(brokerExecutablePath),
+            Path.GetFullPath(workingDirectory), new SecurityIdentifier(appContainerSid).Value,
+            adapterPort, relayPort, userSessionId, userToken, new IntPtr[0], new IntPtr[0], arguments);
     }
 
     private static void ValidateAppContainerSid(string sidText)
@@ -371,6 +410,7 @@ internal sealed class WindowsProtectionBrokerProcess : IProtectionBrokerProcess
         if (request == null) throw new ArgumentNullException("request");
         var job = CreateJob();
         var commandLine = new StringBuilder("\"" + request.BrokerExecutablePath + "\"");
+        if (!String.IsNullOrEmpty(request.Arguments)) commandLine.Append(' ').Append(request.Arguments);
         var startup = new StartupInfo { Size = Marshal.SizeOf(typeof(StartupInfo)) };
         ProcessInformation processInfo;
         try
@@ -480,5 +520,55 @@ internal sealed class WindowsProtectionBrokerProcess : IProtectionBrokerProcess
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
+}
+
+internal sealed class ProtectionBrokerJob : IDisposable
+{
+    private const uint JobObjectExtendedLimitInformation = 9;
+    private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+    private IntPtr handle;
+
+    private ProtectionBrokerJob(IntPtr handle) { this.handle = handle; }
+
+    internal IntPtr Handle { get { return handle; } }
+
+    internal static ProtectionBrokerJob Create()
+    {
+        var job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) throw LastError("CreateJobObjectW");
+        var limits = new ExtendedLimitInformation();
+        limits.Basic.LimitFlags = JobObjectLimitKillOnJobClose;
+        var buffer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(ExtendedLimitInformation)));
+        try
+        {
+            Marshal.StructureToPtr(limits, buffer, false);
+            if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, buffer,
+                (uint)Marshal.SizeOf(typeof(ExtendedLimitInformation)))) throw LastError("SetInformationJobObject");
+            return new ProtectionBrokerJob(job);
+        }
+        catch { CloseHandle(job); throw; }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    public void Dispose()
+    {
+        var current = Interlocked.Exchange(ref handle, IntPtr.Zero);
+        if (current != IntPtr.Zero) CloseHandle(current);
+    }
+
+    private static Win32Exception LastError(string operation)
+    {
+        return new Win32Exception(Marshal.GetLastWin32Error(), operation + " failed.");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicLimitInformation { public long PerProcessUserTimeLimit, PerJobUserTimeLimit; public uint LimitFlags; public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize; public uint ActiveProcessLimit; public UIntPtr Affinity; public uint PriorityClass, SchedulingClass; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters { public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimitInformation { public BasicLimitInformation Basic; public IoCounters IoInfo; public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetInformationJobObject(IntPtr job, uint infoClass, IntPtr information, uint length);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
 }

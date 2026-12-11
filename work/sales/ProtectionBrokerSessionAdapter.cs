@@ -166,20 +166,18 @@ internal static class ProtectionBrokerSessionFactory
     internal static IProtectionBrokerSession CreateProduction(ProtectionHostMessage start,
         CancellationToken stop)
     {
-        if (start == null || start.Command != "Start")
-            throw new InvalidDataException("The protected session requires a validated Start request.");
-        stop.ThrowIfCancellationRequested();
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        if (String.IsNullOrEmpty(programFiles))
+        var root = String.IsNullOrEmpty(programFiles) ? null : Path.Combine(programFiles, "ClaudeEnv");
+        if (root == null || !File.Exists(Path.Combine(root, "ClaudeEnvBroker.exe")) ||
+            !File.Exists(Path.Combine(root, "ClaudeEnvAdapter.exe")))
             throw new InvalidOperationException("The signed ClaudeEnv broker package is unavailable.");
-        var root = Path.Combine(programFiles, "ClaudeEnv");
-        var broker = Path.Combine(root, "ClaudeEnvBroker.exe");
-        var adapter = Path.Combine(root, "ClaudeEnvAdapter.exe");
-        var claude = Path.Combine(root, "claude.exe");
-        if (!File.Exists(broker) || !File.Exists(adapter) || !File.Exists(claude))
-            throw new InvalidOperationException("The signed ClaudeEnv broker package is unavailable.");
-        throw new InvalidOperationException(
-            "The signed ClaudeEnv broker package is present but its WFP and relay runtime is not installed.");
+        return ProtectionProductionBrokerSession.Create(start, null, stop);
+    }
+
+    internal static IProtectionBrokerSession CreateProduction(ProtectionHostMessage start,
+        ProtectionPipePeerIdentity peer, CancellationToken stop)
+    {
+        return ProtectionProductionBrokerSession.Create(start, peer, stop);
     }
 
     internal static IProtectionBrokerSession CreateProduction(ProtectionHostMessage start)

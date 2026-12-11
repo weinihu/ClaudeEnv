@@ -13,7 +13,8 @@ internal sealed class ProtectionBrokerChildRequest
     private readonly IntPtr[] adapterHandles;
 
     private ProtectionBrokerChildRequest(string adapterPath, string claudePath, string workingDirectory,
-        string appContainerSid, IntPtr jobHandle, int adapterPort, IntPtr[] adapterHandles)
+        string appContainerSid, IntPtr jobHandle, int adapterPort, IntPtr[] adapterHandles,
+        string adapterArguments, string claudeArguments, bool resumeAdapterForReadiness)
     {
         AdapterPath = adapterPath;
         ClaudePath = claudePath;
@@ -21,6 +22,9 @@ internal sealed class ProtectionBrokerChildRequest
         AppContainerSid = appContainerSid;
         JobHandle = jobHandle;
         AdapterPort = adapterPort;
+        AdapterArguments = adapterArguments ?? String.Empty;
+        ClaudeArguments = claudeArguments ?? String.Empty;
+        ResumeAdapterForReadiness = resumeAdapterForReadiness;
         this.adapterHandles = (IntPtr[])adapterHandles.Clone();
     }
 
@@ -30,11 +34,23 @@ internal sealed class ProtectionBrokerChildRequest
     public string AppContainerSid { get; private set; }
     public IntPtr JobHandle { get; private set; }
     public int AdapterPort { get; private set; }
+    public string AdapterArguments { get; private set; }
+    public string ClaudeArguments { get; private set; }
+    public bool ResumeAdapterForReadiness { get; private set; }
     public IntPtr[] AdapterHandles { get { return (IntPtr[])adapterHandles.Clone(); } }
 
     internal static ProtectionBrokerChildRequest Create(string adapterPath, string claudePath,
         string workingDirectory, string appContainerSid, IntPtr jobHandle, int adapterPort,
         IntPtr[] adapterHandles)
+    {
+        return Create(adapterPath, claudePath, workingDirectory, appContainerSid, jobHandle,
+            adapterPort, adapterHandles, null, null, false);
+    }
+
+    internal static ProtectionBrokerChildRequest Create(string adapterPath, string claudePath,
+        string workingDirectory, string appContainerSid, IntPtr jobHandle, int adapterPort,
+        IntPtr[] adapterHandles, string adapterArguments, string claudeArguments,
+        bool resumeAdapterForReadiness)
     {
         ValidatePath(adapterPath, "ClaudeEnvAdapter.exe", "adapterPath");
         ValidatePath(claudePath, "claude.exe", "claudePath");
@@ -56,7 +72,8 @@ internal sealed class ProtectionBrokerChildRequest
                 !String.Equals(sid.Value, appContainerSid, StringComparison.Ordinal))
                 throw new ArgumentException("A canonical AppContainer SID is required.", "appContainerSid");
             return new ProtectionBrokerChildRequest(Path.GetFullPath(adapterPath), Path.GetFullPath(claudePath),
-                Path.GetFullPath(workingDirectory), sid.Value, jobHandle, adapterPort, adapterHandles);
+                Path.GetFullPath(workingDirectory), sid.Value, jobHandle, adapterPort, adapterHandles,
+                adapterArguments, claudeArguments, resumeAdapterForReadiness);
         }
         catch (ArgumentException) { throw new ArgumentException("A canonical AppContainer SID is required.", "appContainerSid"); }
     }
@@ -133,7 +150,8 @@ internal sealed class ProtectionBrokerChildOrchestration : IDisposable
         {
             var adapterRequest = ProtectionAppContainerChildRequest.Create(
                 ProtectionAppContainerChildKind.Adapter, request.AdapterPath, request.WorkingDirectory,
-                request.AppContainerSid, request.JobHandle, request.AdapterHandles);
+                request.AppContainerSid, request.JobHandle, request.AdapterHandles,
+                request.AdapterArguments);
             IProtectionBrokerProcess adapterProcess;
             lock (sync)
             {
@@ -142,13 +160,15 @@ internal sealed class ProtectionBrokerChildOrchestration : IDisposable
                 if (adapterProcess == null) throw new InvalidOperationException("The adapter process was not created.");
                 adapter = adapterProcess;
             }
+            if (request.ResumeAdapterForReadiness)
+                adapterProcess.Resume();
             linkedStop.Token.ThrowIfCancellationRequested();
             readiness.WaitForReady(adapterRequest, adapterProcess, linkedStop.Token);
             linkedStop.Token.ThrowIfCancellationRequested();
 
             var claudeRequest = ProtectionAppContainerChildRequest.Create(
                 ProtectionAppContainerChildKind.Claude, request.ClaudePath, request.WorkingDirectory,
-                request.AppContainerSid, request.JobHandle, new IntPtr[0]);
+                request.AppContainerSid, request.JobHandle, new IntPtr[0], request.ClaudeArguments);
             lock (sync)
             {
                 if (stopRequested || stopped || disposed) throw new OperationCanceledException("The protected child orchestration was stopped.");
@@ -184,7 +204,8 @@ internal sealed class ProtectionBrokerChildOrchestration : IDisposable
         }
         try
         {
-            adapter.Resume();
+            if (!request.ResumeAdapterForReadiness)
+                adapter.Resume();
             claude.Resume();
         }
         catch

@@ -44,6 +44,15 @@ internal sealed class ProtectionPipeAuthenticator
             throw new UnauthorizedAccessException("The broker control pipe client failed authentication.");
     }
 
+    internal static void AuthorizeBrokerPeer(ProtectionPipePeerIdentity expectedBroker,
+        ProtectionPipePeerIdentity peer, int retainedBrokerHandlePid, ProtectionPipePeerIdentity expectedUi)
+    {
+        if (expectedUi == null || expectedBroker == null ||
+            !MatchesIdentity(expectedBroker, retainedBrokerHandlePid, expectedUi.UserSid, expectedUi.LogonSid, expectedUi.SessionId) ||
+            !MatchesIdentity(peer, retainedBrokerHandlePid, expectedUi.UserSid, expectedUi.LogonSid, expectedUi.SessionId))
+            throw new UnauthorizedAccessException("The broker control pipe client failed authentication.");
+    }
+
     private static bool MatchesIdentity(ProtectionPipePeerIdentity peer, int processId, string userSid, string logonSid, int sessionId)
     {
         return peer != null && processId > 0 && peer.PipeClientProcessId == processId && peer.OpenedProcessId == processId &&

@@ -41,13 +41,22 @@ try {
     $clientPreview = Join-Path $testRoot 'ClaudeEnv-Preview.exe'
     $clientTests = Join-Path $testRoot 'ClaudeEnv-ClientTests.exe'
     $protectionServicePreview = Join-Path $testRoot 'ClaudeEnvProtection.exe'
+    $protectionBrokerPreview = Join-Path $testRoot 'ClaudeEnvBroker.exe'
+    $protectionAdapterPreview = Join-Path $testRoot 'ClaudeEnvAdapter.exe'
     Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build.ps1'),
         '-StandaloneTrial', '-PrivateRuntimePreview', '-Output', $clientPreview, '-TestsOutput', $clientTests,
-        '-ProtectionServiceOutput', $protectionServicePreview
+         '-ProtectionServiceOutput', $protectionServicePreview,
+         '-ProtectionBrokerOutput', $protectionBrokerPreview,
+         '-ProtectionAdapterOutput', $protectionAdapterPreview
     )
     if (!(Test-Path -LiteralPath $protectionServicePreview -PathType Leaf)) {
         throw 'The ClaudeEnv protection service executable was not built as a complete Windows service image.'
+    }
+    foreach ($runtimeImage in @($protectionBrokerPreview, $protectionAdapterPreview)) {
+        if (!(Test-Path -LiteralPath $runtimeImage -PathType Leaf)) {
+            throw "The protected runtime image was not built: $runtimeImage"
+        }
     }
 
     foreach ($mode in @('--protected-host-protocol', '--adapter-tunnel-protocol', '--protected-relay-tunnel', '--protection-service-control', '--protection-service-run', '--protection-service-runtime', '--protection-broker-launch', '--protection-appcontainer-launch', '--protection-broker-orchestration', '--protection-broker-session-adapter', '--protection-service-deployment', '--protected-claude-launch', '--protected-connect-parser',

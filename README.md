@@ -6,7 +6,7 @@ The source repository is [github.com/weinihu/ClaudeEnv](https://github.com/weini
 
 ## Current protection boundary
 
-The released client sets the current user's proxy environment and Clash rules. The v2.6 preview routes and monitors Claude Code sessions launched by the preview, then terminates that managed process tree when its route health check trips. Neither build installs an operating-system per-application egress guard. A Claude process launched outside the managed session can still use its ordinary network path.
+The released client sets the current user's proxy environment and Clash rules. The v2.6 preview routes and monitors Claude Code sessions launched by the preview, then terminates that managed process tree when its route health check trips. The source now includes a Windows LocalSystem service, WFP package blocks, an AppContainer adapter, a broker, and cleanup journaling for the protected launch path. The signed package, elevated installation, and real customer-session acceptance are still required before that path can be called a production guard. A Claude process launched outside the managed session can still use its ordinary network path.
 
 The design calls for Claude Code, Claude Desktop, and customer-enrolled browsers to use the supplied SOCKS5 exit. A protected browser routes its full browser traffic through that exit while protection is active. Unrelated applications keep their normal direct route. The Windows guard and the macOS Network Extension have not passed platform integration acceptance, so the project does not claim complete per-application fail-closed protection yet.
 
@@ -23,11 +23,13 @@ From the repository root:
 
 The verification script builds a standalone private-runtime preview and a local demo client into a temporary folder, runs the client, SOCKS5, managed-session, licensing, admin UI, and activation checks, and removes its temporary artifacts when it finishes. It does not test a real provider unless the operator separately supplies a live test endpoint.
 
+To build the protected Windows runtime images for a packaging environment, pass `-ProtectionServiceOutput`, `-ProtectionBrokerOutput`, and `-ProtectionAdapterOutput` to `work/sales/build.ps1`. A customer setup helper additionally requires a publisher certificate thumbprint. That build signs the service, broker, adapter, and setup helper, embeds their SHA-256 manifests, and packages them under `%ProgramFiles%\ClaudeEnv` through the fixed UAC-approved installer.
+
 ## Shared SOCKS5 parser core
 
 The Rust core in `src-tauri/` validates SOCKS5 URLs, zeroizes credential storage, checks RFC 1929 byte limits, and implements authenticated SOCKS5 TCP CONNECT with remote destination DNS, IPv4/IPv6 support, and a bounded setup deadline. An HTTP CONNECT relay binds only to `127.0.0.1`, requires a random per-session credential, forwards CONNECT through SOCKS5, and cancels active tunnels on shutdown. Fixtures cover authentication, DNS failure, malformed requests, and relay shutdown. Pinned Rust 1.100.1 CI and Windows source verification passed for commit `6f7f991`.
 
-Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. The relay and connector are not yet integrated with a desktop UI or card activation flow. Active tunnel health monitoring and Windows/macOS per-application guards remain unimplemented.
+Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. The relay and connector are not yet integrated with a desktop UI or card activation flow. The Windows protected launch path has source and fixture coverage, while elevated WFP enforcement, live HTTPS acceptance, and the macOS per-application guard remain unverified.
 
 Native Rust tests on Windows also need the MSVC linker (`link.exe`) and Windows SDK, available through Visual Studio Build Tools' C++ workload. This development host does not have those tools, so the full Rust tests run in the GitHub Windows workflow.
 

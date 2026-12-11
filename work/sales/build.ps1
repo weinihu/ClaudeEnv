@@ -12,6 +12,8 @@ param(
     [string]$TestsOutput,
     [string]$ProtectionServiceOutput,
     [string]$ProtectionSetupOutput,
+    [string]$ProtectionBrokerOutput,
+    [string]$ProtectionAdapterOutput,
     [string]$ProtectionPublisherThumbprint,
     [switch]$PrivateRuntimePreview
 )
@@ -32,6 +34,7 @@ if (!(Test-Path $lib)) { $lib = Split-Path -Parent $root }
 $logo = Join-Path $lib 'NetworkSettings-logo.png'
 $originFile = $null
 $protectionStaging = $null
+    $runtimeStaging = $null
 try {
     $protectionSources = @("$root\ProtectionServicePackage.cs", "$root\ProtectionServiceInstaller.cs",
         "$root\ProtectionServiceFileStore.cs", "$root\WindowsProtectionServiceOperations.cs",
@@ -44,7 +47,7 @@ try {
         "$root\ProtectionPipePeerIdentity.cs", "$root\ProtectionPipeAuthenticator.cs",
         "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs",
         "$root\ProtectionServiceRunCoordinator.cs",
-        "$root\ProtectionServiceRunHandler.cs", "$root\ProtectionServiceSessionHost.cs", "$root\ProtectionBrokerLaunch.cs", "$root\ProtectionAppContainerLaunch.cs", "$root\ProtectionBrokerChildOrchestration.cs", "$root\ProtectionBrokerSessionAdapter.cs", "$root\ProtectionServiceControlServer.cs")
+        "$root\ProtectionServiceRunHandler.cs", "$root\ProtectionServiceSessionHost.cs", "$root\ProtectionBrokerLaunch.cs", "$root\ProtectionAppContainerLaunch.cs", "$root\ProtectionBrokerChildOrchestration.cs", "$root\ProtectionBrokerSessionAdapter.cs", "$root\ProtectionBrokerMessage.cs", "$root\ProtectionAppContainerProfile.cs", "$root\ProtectionProductionBrokerSession.cs", "$root\ProtectionRuntimePackage.cs", "$root\ProtectionServiceControlServer.cs")
 
     function Build-ProtectionServiceImage {
         param([Parameter(Mandatory = $true)][string]$ServiceOutputPath)
@@ -56,19 +59,60 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'ClaudeEnv protection service compilation failed.' }
     }
 
+    function Build-ProtectionRuntimeImages {
+        param([Parameter(Mandatory = $true)][string]$BrokerPath, [Parameter(Mandatory = $true)][string]$AdapterPath)
+        $runtimeArguments = @('/nologo', '/codepage:65001', '/optimize+', '/platform:x64', '/target:exe',
+            '/r:System.Core.dll', '/r:System.Security.dll', '/r:System.Web.Extensions.dll')
+        $brokerSources = @(
+            "$root\AdapterTunnelProtocol.cs", "$root\ProtectedHttpConnectAdapter.cs", "$root\ProtectionRelayTunnel.cs",
+            "$root\ProtectionDuplexStream.cs", "$root\ProtectedHostProtocol.cs", "$root\ProtectionPipePeerIdentity.cs",
+            "$root\ProtectionPipeAuthenticator.cs", "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs",
+            "$root\ProtectionServiceRunCoordinator.cs", "$root\ProtectionServiceRunHandler.cs", "$root\ProtectionBrokerMessage.cs",
+            "$root\ProtectionBrokerLaunch.cs", "$root\ProtectionAppContainerLaunch.cs", "$root\ProtectionBrokerChildOrchestration.cs",
+            "$root\ClaudeEnvBroker.cs")
+        & $compiler @runtimeArguments /main:ClaudeEnvBrokerExecutable "/out:$BrokerPath" $brokerSources
+        if ($LASTEXITCODE -ne 0) { throw 'ClaudeEnv broker compilation failed.' }
+        & $compiler @runtimeArguments /main:ClaudeEnvAdapterExecutable "/out:$AdapterPath" "$root\AdapterTunnelProtocol.cs" "$root\ProtectedHttpConnectAdapter.cs" "$root\ClaudeEnvAdapter.cs"
+        if ($LASTEXITCODE -ne 0) { throw 'ClaudeEnv adapter compilation failed.' }
+    }
+
+    $publisher = $null
     if ($ProtectionSetupOutput) {
         if ($ProtectionPublisherThumbprint -notmatch '\A[0-9a-fA-F]{40}\z') {
             throw 'Supply the expected Authenticode publisher certificate thumbprint with -ProtectionPublisherThumbprint.'
         }
+        $publisher = Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
+            Where-Object { $_.Thumbprint -eq $ProtectionPublisherThumbprint -and $_.HasPrivateKey } |
+            Select-Object -First 1
+        if (!$publisher) { throw 'The expected publisher certificate with private key is required to sign the protection service, broker, adapter, and setup helper.' }
+    }
+
+    if ($ProtectionBrokerOutput -or $ProtectionAdapterOutput -or $ProtectionSetupOutput) {
+        $runtimeStaging = Join-Path ([IO.Path]::GetTempPath()) ('claudeenv-runtime-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $runtimeStaging | Out-Null
+        $stagedBroker = Join-Path $runtimeStaging 'ClaudeEnvBroker.exe'
+        $stagedAdapter = Join-Path $runtimeStaging 'ClaudeEnvAdapter.exe'
+        Build-ProtectionRuntimeImages -BrokerPath $stagedBroker -AdapterPath $stagedAdapter
+        if ($ProtectionSetupOutput) {
+            foreach ($runtimeImage in @($stagedBroker, $stagedAdapter)) {
+                Set-AuthenticodeSignature -FilePath $runtimeImage -Certificate $publisher -HashAlgorithm SHA256 | Out-Null
+                $runtimeSignature = Get-AuthenticodeSignature -LiteralPath $runtimeImage
+                if ($runtimeSignature.Status -ne 'Valid' -or $runtimeSignature.SignatureType -ne 'Authenticode' -or
+                    $runtimeSignature.SignerCertificate.Thumbprint -ne $ProtectionPublisherThumbprint) {
+                    throw "The protected runtime image requires a valid embedded Authenticode signature from the expected publisher: $runtimeImage"
+                }
+            }
+        }
+        if ($ProtectionBrokerOutput) { Copy-Item -LiteralPath $stagedBroker -Destination $ProtectionBrokerOutput }
+        if ($ProtectionAdapterOutput) { Copy-Item -LiteralPath $stagedAdapter -Destination $ProtectionAdapterOutput }
+    }
+
+    if ($ProtectionSetupOutput) {
         $protectionStaging = Join-Path ([IO.Path]::GetTempPath()) ('claudeenv-protection-' + [Guid]::NewGuid().ToString('N'))
         $stagedService = Join-Path $protectionStaging 'ClaudeEnvProtection.exe'
         $stagedDigest = Join-Path $protectionStaging 'ClaudeEnvProtection.sha256'
         $stagedSetup = Join-Path $protectionStaging 'ClaudeEnvProtectionSetup.exe'
         New-Item -ItemType Directory -Path $protectionStaging | Out-Null
-        $publisher = Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
-            Where-Object { $_.Thumbprint -eq $ProtectionPublisherThumbprint -and $_.HasPrivateKey } |
-            Select-Object -First 1
-        if (!$publisher) { throw 'The expected publisher certificate with private key is required to sign the protection service and setup helper.' }
         Build-ProtectionServiceImage -ServiceOutputPath $stagedService
         Set-AuthenticodeSignature -FilePath $stagedService -Certificate $publisher -HashAlgorithm SHA256 | Out-Null
         $signature = Get-AuthenticodeSignature -LiteralPath $stagedService
@@ -81,7 +125,13 @@ try {
             throw 'The protection service image SHA-256 does not match the package manifest.'
         }
         [IO.File]::WriteAllText($stagedDigest, $digest + "`n", [Text.Encoding]::ASCII)
-        & $compiler /nologo /codepage:65001 /optimize+ /platform:x64 /target:exe /main:ProtectionServiceSetup "/out:$stagedSetup" @protectionSources "$root\ProtectionServiceSetup.cs" "/resource:$stagedService,protection-service.exe" "/resource:$stagedDigest,protection-service.sha256"
+        $brokerDigest = (Get-FileHash -LiteralPath $stagedBroker -Algorithm SHA256).Hash
+        $adapterDigest = (Get-FileHash -LiteralPath $stagedAdapter -Algorithm SHA256).Hash
+        $brokerDigestFile = Join-Path $protectionStaging 'ClaudeEnvBroker.sha256'
+        $adapterDigestFile = Join-Path $protectionStaging 'ClaudeEnvAdapter.sha256'
+        [IO.File]::WriteAllText($brokerDigestFile, $brokerDigest + "`n", [Text.Encoding]::ASCII)
+        [IO.File]::WriteAllText($adapterDigestFile, $adapterDigest + "`n", [Text.Encoding]::ASCII)
+        & $compiler /nologo /codepage:65001 /optimize+ /platform:x64 /target:exe /main:ProtectionServiceSetup "/out:$stagedSetup" @protectionSources "$root\ProtectionRuntimePackage.cs" "$root\ProtectionServiceSetup.cs" "/resource:$stagedService,protection-service.exe" "/resource:$stagedDigest,protection-service.sha256" "/resource:$stagedBroker,broker-runtime.exe" "/resource:$stagedAdapter,adapter-runtime.exe" "/resource:$brokerDigestFile,broker-runtime.sha256" "/resource:$adapterDigestFile,adapter-runtime.sha256"
         if ($LASTEXITCODE -ne 0) { throw 'Protection setup helper compilation failed.' }
         Set-AuthenticodeSignature -FilePath $stagedSetup -Certificate $publisher -HashAlgorithm SHA256 | Out-Null
         $setupSignature = Get-AuthenticodeSignature -LiteralPath $stagedSetup
@@ -136,14 +186,15 @@ try {
         }
         $testShared = @($shared) + @('/r:System.ServiceProcess.dll',
             "/resource:$mihomoRuntime,mihomo-runtime.zip", "/resource:$mihomoLicense,mihomo-runtime-LICENSE.txt")
-        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\ProtectionService.cs" "$root\ProtectionServiceRunHandler.cs" "$root\ProtectionServiceSessionHost.cs" "$root\ProtectionBrokerLaunch.cs" "$root\ProtectionAppContainerLaunch.cs" "$root\ProtectionBrokerChildOrchestration.cs" "$root\ProtectionBrokerSessionAdapter.cs" "$root\ProtectionServiceControlServer.cs" "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$root\ProtectionServiceHostTests.cs" "$root\ProtectionRelayTunnelTests.cs" "$root\ProtectionServiceControlTests.cs" "$root\ProtectionServiceRunTests.cs" "$root\ProtectionServiceRuntimeTests.cs" "$root\ProtectionBrokerLaunchTests.cs" "$root\ProtectionAppContainerLaunchTests.cs" "$root\ProtectionBrokerChildOrchestrationTests.cs" "$root\ProtectionBrokerSessionAdapterTests.cs" "$root\ProtectedClaudeLauncherTests.cs" "$root\ProtectionServiceDeploymentTests.cs" "$lib\BrowserProbe.cs"
+        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\ProtectionService.cs" "$root\ProtectionServiceRunHandler.cs" "$root\ProtectionServiceSessionHost.cs" "$root\ProtectionBrokerLaunch.cs" "$root\ProtectionAppContainerLaunch.cs" "$root\ProtectionBrokerChildOrchestration.cs" "$root\ProtectionBrokerSessionAdapter.cs" "$root\ProtectionBrokerMessage.cs" "$root\ProtectionAppContainerProfile.cs" "$root\ProtectionProductionBrokerSession.cs" "$root\ProtectionRuntimePackage.cs" "$root\ProtectionServiceControlServer.cs" "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$root\ProtectionServiceHostTests.cs" "$root\ProtectionRelayTunnelTests.cs" "$root\ProtectionServiceControlTests.cs" "$root\ProtectionServiceRunTests.cs" "$root\ProtectionServiceRuntimeTests.cs" "$root\ProtectionBrokerLaunchTests.cs" "$root\ProtectionAppContainerLaunchTests.cs" "$root\ProtectionBrokerChildOrchestrationTests.cs" "$root\ProtectionBrokerSessionAdapterTests.cs" "$root\ProtectedClaudeLauncherTests.cs" "$root\ProtectionServiceDeploymentTests.cs" "$lib\BrowserProbe.cs"
         if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
     }
 } finally {
     if ($originFile) { Remove-Item -LiteralPath $originFile -ErrorAction SilentlyContinue }
     if ($protectionStaging) {
-        Remove-Item -LiteralPath $stagedService,$stagedDigest,$stagedSetup -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $stagedService,$stagedDigest,$stagedSetup,$brokerDigestFile,$adapterDigestFile -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $protectionStaging -ErrorAction SilentlyContinue
     }
+    if ($runtimeStaging) { Remove-Item -LiteralPath $runtimeStaging -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Get-Item -LiteralPath $Output

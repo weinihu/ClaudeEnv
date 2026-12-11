@@ -17,13 +17,15 @@ internal sealed class ProtectionAppContainerChildRequest
     private readonly IntPtr[] inheritedHandles;
 
     private ProtectionAppContainerChildRequest(ProtectionAppContainerChildKind kind, string executablePath,
-        string workingDirectory, string appContainerSid, IntPtr jobHandle, IntPtr[] inheritedHandles)
+        string workingDirectory, string appContainerSid, IntPtr jobHandle, IntPtr[] inheritedHandles,
+        string arguments)
     {
         Kind = kind;
         ExecutablePath = executablePath;
         WorkingDirectory = workingDirectory;
         AppContainerSid = appContainerSid;
         JobHandle = jobHandle;
+        Arguments = arguments ?? String.Empty;
         this.inheritedHandles = (IntPtr[])inheritedHandles.Clone();
     }
 
@@ -32,11 +34,20 @@ internal sealed class ProtectionAppContainerChildRequest
     public string WorkingDirectory { get; private set; }
     public string AppContainerSid { get; private set; }
     public IntPtr JobHandle { get; private set; }
+    public string Arguments { get; private set; }
     public IntPtr[] InheritedHandles { get { return (IntPtr[])inheritedHandles.Clone(); } }
 
     internal static ProtectionAppContainerChildRequest Create(ProtectionAppContainerChildKind kind,
         string executablePath, string workingDirectory, string appContainerSid, IntPtr jobHandle,
         IntPtr[] inheritedHandles)
+    {
+        return Create(kind, executablePath, workingDirectory, appContainerSid, jobHandle,
+            inheritedHandles, null);
+    }
+
+    internal static ProtectionAppContainerChildRequest Create(ProtectionAppContainerChildKind kind,
+        string executablePath, string workingDirectory, string appContainerSid, IntPtr jobHandle,
+        IntPtr[] inheritedHandles, string arguments)
     {
         if (kind != ProtectionAppContainerChildKind.Adapter && kind != ProtectionAppContainerChildKind.Claude)
             throw new ArgumentOutOfRangeException("kind");
@@ -58,6 +69,13 @@ internal sealed class ProtectionAppContainerChildRequest
             if (handle == IntPtr.Zero || handle == new IntPtr(-1))
                 throw new ArgumentException("The protected child inherited-handle list contains an invalid handle.", "inheritedHandles");
 
+        if (arguments != null && (arguments.Length > 32768 || arguments.IndexOf('\0') >= 0))
+            throw new ArgumentException("The protected child command-line arguments are invalid.", "arguments");
+        if (arguments != null)
+            foreach (var character in arguments)
+                if (Char.IsControl(character) && character != ' ' && character != '\t')
+                    throw new ArgumentException("The protected child command-line arguments are invalid.", "arguments");
+
         SecurityIdentifier sid;
         try { sid = new SecurityIdentifier(appContainerSid); }
         catch (ArgumentException) { throw new ArgumentException("A canonical AppContainer SID is required.", "appContainerSid"); }
@@ -66,7 +84,7 @@ internal sealed class ProtectionAppContainerChildRequest
             throw new ArgumentException("A canonical AppContainer SID is required.", "appContainerSid");
 
         return new ProtectionAppContainerChildRequest(kind, Path.GetFullPath(executablePath),
-            Path.GetFullPath(workingDirectory), sid.Value, jobHandle, inheritedHandles);
+            Path.GetFullPath(workingDirectory), sid.Value, jobHandle, inheritedHandles, arguments);
     }
 }
 
@@ -283,6 +301,8 @@ internal sealed class WindowsProtectionAppContainerProcessApi : IProtectionAppCo
     {
         if (spec == null) throw new ArgumentNullException("spec");
         var commandLine = new StringBuilder("\"" + spec.Request.ExecutablePath + "\"");
+        if (!String.IsNullOrEmpty(spec.Request.Arguments))
+            commandLine.Append(' ').Append(spec.Request.Arguments);
         var startup = new StartupInfoEx { Info = new StartupInfo {
             Size = Marshal.SizeOf(typeof(StartupInfoEx)), AttributeList = spec.AttributeList } };
         ProcessInformation process;

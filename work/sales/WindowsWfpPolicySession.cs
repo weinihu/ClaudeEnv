@@ -218,6 +218,21 @@ internal sealed class WindowsWfpPolicySession : IDisposable
         if (removalError != null) throw removalError;
     }
 
+    internal void CloseDynamicPermit()
+    {
+        if (disposed) return;
+        if (dynamicEngine == null) return;
+        dynamicEngine.Dispose();
+        dynamicEngine = null;
+    }
+
+    internal void RemovePersistentState()
+    {
+        if (disposed || !persistentStateInstalled) return;
+        RemovePersistentState(Identity);
+        persistentStateInstalled = false;
+    }
+
     internal static void ValidateRecoveryIdentity(WindowsWfpPolicyIdentity identity)
     {
         ValidateIdentity(identity);
