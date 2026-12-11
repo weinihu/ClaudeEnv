@@ -34,7 +34,8 @@ $originFile = $null
 $protectionStaging = $null
 try {
     $protectionSources = @("$root\ProtectionServicePackage.cs", "$root\ProtectionServiceInstaller.cs",
-        "$root\ProtectionServiceFileStore.cs", "$root\WindowsProtectionServiceOperations.cs")
+        "$root\ProtectionServiceFileStore.cs", "$root\WindowsProtectionServiceOperations.cs",
+        "$root\AdapterTunnelProtocol.cs", "$root\ProtectedHttpConnectAdapter.cs", "$root\ProtectionRelayTunnel.cs")
     $protectionServiceSources = @($protectionSources) + @(
         "$root\WindowsWfpPolicySession.cs", "$root\ProtectionSessionJournal.cs",
         "$root\ProtectionSessionJournalStore.cs", "$root\ProtectionServiceRecoveryCoordinator.cs",
@@ -113,7 +114,7 @@ try {
     }
     $sources = @("$root\LicenseClient.cs", "$root\ClaudeProxyEnvironment.cs", "$root\ClashVergeLauncher.cs", "$root\CommercialRouting.cs", "$root\SalesWindow.cs", "$root\GuardedSession.cs",
         "$root\PrivateMihomoRuntime.cs", "$root\ManagedProcessJob.cs", "$root\ManagedClaudeSession.cs", "$root\ClaudeCodeLauncher.cs",
-        "$root\DesktopTheme.cs", "$root\StaticProxyCheck.cs", "$root\ClaudeCleanup.cs", "$root\RunActivityView.cs", "$root\ProtectedHostProtocol.cs", "$root\AdapterTunnelProtocol.cs", "$root\ProtectedHttpConnectAdapter.cs", "$root\WindowsWfpPolicySession.cs",
+        "$root\DesktopTheme.cs", "$root\StaticProxyCheck.cs", "$root\ClaudeCleanup.cs", "$root\RunActivityView.cs", "$root\ProtectedHostProtocol.cs", "$root\WindowsWfpPolicySession.cs",
         "$root\ProtectionPipeServer.cs", "$root\ProtectionPipePeerIdentity.cs", "$root\ProtectionPipeAuthenticator.cs",
         "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs", "$root\ProtectionServiceRunCoordinator.cs",
         "$root\ProtectionSessionJournal.cs", "$root\ProtectionSessionJournalStore.cs", "$root\ProtectionServiceRecoveryCoordinator.cs",
@@ -130,7 +131,7 @@ try {
         }
         $testShared = @($shared) + @('/r:System.ServiceProcess.dll',
             "/resource:$mihomoRuntime,mihomo-runtime.zip", "/resource:$mihomoLicense,mihomo-runtime-LICENSE.txt")
-        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\ProtectionService.cs" "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$root\ProtectionServiceHostTests.cs" "$lib\BrowserProbe.cs"
+        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\ProtectionService.cs" "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$root\ProtectionServiceHostTests.cs" "$root\ProtectionRelayTunnelTests.cs" "$lib\BrowserProbe.cs"
         if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
     }
 } finally {

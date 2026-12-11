@@ -133,6 +133,7 @@ Review native struct layouts, persistent state ownership, cleanup order, process
 - The service creates the AppContainer profile and user-owned ACL entries while impersonating the verified UI caller. It uses the corresponding WTS primary token with `CreateProcessAsUser` only to launch the broker, with handle inheritance disabled across sessions.
 - The broker control pipe is limited to the service and verified caller logon SID, and the service matches its kernel-reported peer PID to the retained broker process handle. The adapter and broker exchange bounded multiplexed data frames over inherited anonymous pipes. The adapter is the only inherited-pipe recipient.
 - `ProtectionServiceRunCoordinator` orders each run through `Starting`, `Prepared`, `Resuming`, `Running`, and `Stopped`. It only permits Claude resume after preparation, renews a monotonic heartbeat lease, and kills and waits for the broker before closing the dynamic permit and removing persistent WFP blocks. The strict journal format, protected ProgramData store, and cleanup-order coordinator are implemented. The `ServiceBase` still needs to persist a record before WFP mutation and invoke recovery on startup.
+- `ProtectionRelayTunnel` opens only the local relay port selected for the protected session. It validates HTTPS authorities, sends CONNECT requests, forwards multiplexed request and response bytes, preserves half-close behavior, bounds handshake time, and closes individual streams on relay failures.
 
 - [x] **Step 1: Test named-pipe identity and token validation**
 
@@ -186,9 +187,13 @@ Write the `SalesTests` mode before implementation and confirm compilation fails 
 
 `ProtectedHttpConnectAdapter.Run` binds exclusively to `127.0.0.1`, admits at most 64 clients, reads at most 16 KiB of CONNECT headers, preserves any tunnel bytes read past the header terminator, and invokes a tunnel callback only after request validation. The parser accepts bracketed IPv6 authority syntax, limits connections to HTTPS port 443, rejects duplicate or mismatched Host headers, request-body framing, proxy credentials, malformed methods, folded headers, and excessive header counts, and never resolves destination names. Parser and listener tests cover loopback binding, CONNECT handoff, payload preservation, 405 rejection, the 64-client cap, cancellation cleanup, canceled saturation responses, and propagation of callback I/O failures. Broker frame coordination remains in Step 3.
 
-- [ ] **Step 3: Implement broker-to-relay stream forwarding**
+- [x] **Step 3: Implement broker-to-relay stream forwarding**
 
 For each `Open`, connect only to the client-supplied local relay port recorded by the service. Send CONNECT with the requested authority, validate a successful 2xx response, and forward opaque bytes through the bounded frame protocol. On lease expiry, control-pipe EOF, service stop, or either stream failure, close active local-relay sockets and adapter streams immediately.
+
+The relay tunnel implementation and its local stream fixtures are complete. Hosted end-to-end protected Claude HTTPS verification remains Step 4.
+
+The Windows source suite runs a separate service image build and relay fixtures for CONNECT forwarding, connection failure, stream errors, and sequential stream churn. An independent diff review passed. The implementation does not prove a real Claude HTTPS transaction until the service broker and UI path are connected in Task 3 and Task 6.
 
 - [ ] **Step 4: Test real Claude HTTPS and fail-closed behavior on the hosted runner**
 

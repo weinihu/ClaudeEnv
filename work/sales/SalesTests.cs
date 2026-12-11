@@ -69,6 +69,11 @@ internal static class SalesTests
             ProtectionServiceHostTests.Run(null);
             return;
         }
+        if (args.Length == 1 && args[0] == "--protected-relay-tunnel")
+        {
+            ProtectionRelayTunnelTests.Run();
+            return;
+        }
         if (args.Length == 2 && args[0] == "--protection-service-host")
         {
             ProtectionServiceHostTests.Run(args[1]);
