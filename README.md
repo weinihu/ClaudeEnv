@@ -27,6 +27,8 @@ To build the protected Windows runtime images for a packaging environment, pass 
 
 Before deploying on a customer Windows machine, run `work/sales/Test-CustomerReadiness.ps1 -Socks5Url 'socks5://user:password@host:port' -ClaudePath 'C:\path\to\claude.exe' -Json`. The output redacts SOCKS5 credentials and reports administrator elevation, package files, Authenticode status, service state, Claude path, and TCP reachability. Exit code `0` means the machine passed the preflight checks. Exit code `2` means deployment requirements remain unmet.
 
+To produce one signed Windows customer package, run `work/sales/Build-CustomerPackage.ps1 -LicenseUrl 'https://license.example/' -PublisherThumbprint '<40-hex-thumbprint>' -OutputDirectory .\dist\customer-package`. The command requires the publisher certificate with a private key, signs the client, service, broker, adapter, and setup helper, writes `SHA256SUMS.txt` and `package.json`, and creates a ZIP archive. It refuses to overwrite an existing destination.
+
 ## Shared SOCKS5 parser core
 
 The Rust core in `src-tauri/` validates SOCKS5 URLs, zeroizes credential storage, checks RFC 1929 byte limits, and implements authenticated SOCKS5 TCP CONNECT with remote destination DNS, IPv4/IPv6 support, and a bounded setup deadline. An HTTP CONNECT relay binds only to `127.0.0.1`, requires a random per-session credential, forwards CONNECT through SOCKS5, and cancels active tunnels on shutdown. Fixtures cover authentication, DNS failure, malformed requests, and relay shutdown. Pinned Rust 1.100.1 CI and Windows source verification passed for commit `6f7f991`.

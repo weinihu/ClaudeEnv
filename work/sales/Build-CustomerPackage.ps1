@@ -1,0 +1,57 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][uri]$LicenseUrl,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$PublisherThumbprint,
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'customer-package')
+)
+
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+
+if (Test-Path -LiteralPath $OutputDirectory) {
+    throw "The output directory already exists. Choose an empty destination: $OutputDirectory"
+}
+New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
+
+$client = Join-Path $OutputDirectory 'ClaudeEnv-Windows.exe'
+$service = Join-Path $OutputDirectory 'ClaudeEnvProtection.exe'
+$setup = Join-Path $OutputDirectory 'ClaudeEnvProtectionSetup.exe'
+$broker = Join-Path $OutputDirectory 'ClaudeEnvBroker.exe'
+$adapter = Join-Path $OutputDirectory 'ClaudeEnvAdapter.exe'
+
+$buildArguments = @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build.ps1'),
+    '-LicenseUrl', $LicenseUrl.AbsoluteUri,
+    '-Output', $client,
+    '-ProtectionServiceOutput', $service,
+    '-ProtectionSetupOutput', $setup,
+    '-ProtectionBrokerOutput', $broker,
+    '-ProtectionAdapterOutput', $adapter,
+    '-ProtectionPublisherThumbprint', $PublisherThumbprint
+)
+& powershell.exe @buildArguments
+if ($LASTEXITCODE -ne 0) { throw "Customer package build failed with exit code $LASTEXITCODE." }
+
+$files = @($client, $service, $setup, $broker, $adapter)
+foreach ($file in $files) {
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Customer package file was not produced: $file" }
+}
+
+$hashLines = foreach ($file in $files) {
+    $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $([IO.Path]::GetFileName($file))"
+}
+[IO.File]::WriteAllLines((Join-Path $OutputDirectory 'SHA256SUMS.txt'), $hashLines, [Text.Encoding]::ASCII)
+
+$manifest = [ordered]@{
+    package = 'ClaudeEnv Windows customer package'
+    licenseOrigin = $LicenseUrl.GetLeftPart([UriPartial]::Authority) + '/'
+    publisherThumbprint = $PublisherThumbprint.ToUpperInvariant()
+    files = @($files | ForEach-Object { [IO.Path]::GetFileName($_) })
+}
+$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'package.json') -Encoding UTF8
+
+$archive = Join-Path (Split-Path -Parent $OutputDirectory) ((Split-Path -Leaf $OutputDirectory) + '.zip')
+if (Test-Path -LiteralPath $archive) { throw "The archive already exists: $archive" }
+Compress-Archive -Path (Join-Path $OutputDirectory '*') -DestinationPath $archive -CompressionLevel Optimal
+Get-Item -LiteralPath $archive

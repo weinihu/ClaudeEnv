@@ -178,6 +178,14 @@ try {
     $sources += $protectionSources
     & $compiler @shared /target:winexe "/out:$Output" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Client compilation failed.' }
+    if ($ProtectionSetupOutput) {
+        Set-AuthenticodeSignature -FilePath $Output -Certificate $publisher -HashAlgorithm SHA256 | Out-Null
+        $clientSignature = Get-AuthenticodeSignature -LiteralPath $Output
+        if ($clientSignature.Status -ne 'Valid' -or $clientSignature.SignatureType -ne 'Authenticode' -or
+            $clientSignature.SignerCertificate.Thumbprint -ne $ProtectionPublisherThumbprint) {
+            throw 'The customer client requires a valid embedded Authenticode signature from the expected publisher.'
+        }
+    }
     if ($TestsOutput) {
         $mihomoRuntime = Join-Path $root 'runtime\mihomo-windows-amd64-v1.19.34.zip'
         $mihomoLicense = Join-Path $root 'runtime\LICENSE.txt'
