@@ -50,7 +50,7 @@ try {
         throw 'The ClaudeEnv protection service executable was not built as a complete Windows service image.'
     }
 
-    foreach ($mode in @('--protected-host-protocol', '--adapter-tunnel-protocol', '--protected-relay-tunnel', '--protection-service-control', '--protection-service-run', '--protection-service-runtime', '--protected-connect-parser',
+    foreach ($mode in @('--protected-host-protocol', '--adapter-tunnel-protocol', '--protected-relay-tunnel', '--protection-service-control', '--protection-service-run', '--protection-service-runtime', '--protection-broker-launch', '--protected-connect-parser',
             '--protected-connect-listener', '--protected-wfp-policy', '--protected-control-pipe', '--protection-service-install',
             '--protection-service-lifecycle', '--protection-service-recovery')) {
         Write-Host "Running Windows client fixture $mode"
