@@ -101,7 +101,9 @@ public final class MacKeychainCredentialStore: MacSocks5CredentialStore {
 
     private func isValidReference(_ reference: String) -> Bool {
         !reference.isEmpty && reference.utf8.count <= 128 &&
-            reference.unicodeScalars.allSatisfy { !$0.properties.isWhitespace && !$0.properties.isControl }
+            reference.unicodeScalars.allSatisfy {
+                !$0.properties.isWhitespace && $0.value >= 0x20 && $0.value != 0x7f
+            }
     }
 }
 #endif
