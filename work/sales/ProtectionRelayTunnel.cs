@@ -347,8 +347,14 @@ internal static class ProtectionRelayTunnel
                 protocol.WriteFrame(new AdapterTunnelFrame(AdapterTunnelFrameType.Data, context.Id, payload));
             }
         }
-        catch (IOException error) { if (!stop.IsCancellationRequested) readFailure = error; }
-        catch (SocketException error) { if (!stop.IsCancellationRequested) readFailure = error; }
+        catch (IOException error)
+        {
+            if (!stop.IsCancellationRequested && !IsRemoteDisconnect(error)) readFailure = error;
+        }
+        catch (SocketException error)
+        {
+            if (!stop.IsCancellationRequested && !IsRemoteDisconnect(error)) readFailure = error;
+        }
         finally
         {
             if (readFailure == null)
@@ -365,6 +371,16 @@ internal static class ProtectionRelayTunnel
             else context.Dispose();
         }
         if (readFailure != null) throw readFailure;
+    }
+
+    private static bool IsRemoteDisconnect(Exception error)
+    {
+        while (error != null)
+        {
+            if (error is SocketException || error is EndOfStreamException) return true;
+            error = error.InnerException;
+        }
+        return false;
     }
 
     private static void RemoveStream(StreamContext context, ConcurrentDictionary<ulong, StreamContext> streams)

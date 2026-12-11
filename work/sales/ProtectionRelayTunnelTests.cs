@@ -54,8 +54,9 @@ internal static class ProtectionRelayTunnelTests
                     Check(network.ReadByte() < 0, "a sequential adapter close half-closes its local relay");
                     upstream.Close();
                     var close = adapter.ReadFrame();
-                    Check(close.Type == AdapterTunnelFrameType.Close && close.StreamId == streamId,
-                        "the relay removes a stream after both directions close");
+                    Check(close != null && close.Type == AdapterTunnelFrameType.Close && close.StreamId == streamId,
+                        "the relay removes a stream after both directions close (got " +
+                        (close == null ? "null" : close.Type + "/" + close.StreamId) + ")");
                 }
             }
             cancellation.Cancel();
