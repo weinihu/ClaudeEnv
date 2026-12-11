@@ -65,9 +65,11 @@ exit /b %errorlevel%
 '@
 Set-Content -LiteralPath (Join-Path $OutputDirectory 'Restore-ClaudeEnv.cmd') -Value $restoreScript -Encoding ASCII
 
-if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\THIRD_PARTY_NOTICES.md') -PathType Leaf) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\THIRD_PARTY_NOTICES.md') -Destination $OutputDirectory
+$notices = Join-Path $PSScriptRoot '..\..\THIRD_PARTY_NOTICES.md'
+if (!(Test-Path -LiteralPath $notices -PathType Leaf)) {
+    throw "The customer package requires THIRD_PARTY_NOTICES.md: $notices"
 }
+Copy-Item -LiteralPath $notices -Destination $OutputDirectory
 
 $packageFiles = @(Get-ChildItem -LiteralPath $OutputDirectory -File |
     Where-Object { $_.Name -notin @('SHA256SUMS.txt', 'package.json') } |

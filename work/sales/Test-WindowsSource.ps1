@@ -32,6 +32,32 @@ try {
     }
     Write-Host 'Customer deployment script syntax=PASS'
 
+    $packageFixture = Join-Path $testRoot 'customer-package-fixture'
+    New-Item -ItemType Directory -Path $packageFixture | Out-Null
+    $packageFixtureFiles = @(
+        'ClaudeEnv-Windows.exe', 'ClaudeEnvProtection.exe', 'ClaudeEnvProtectionSetup.exe',
+        'ClaudeEnvBroker.exe', 'ClaudeEnvAdapter.exe', 'INSTALL.md',
+        'Install-ClaudeEnv.cmd', 'Restore-ClaudeEnv.cmd', 'THIRD_PARTY_NOTICES.md'
+    )
+    foreach ($fileName in $packageFixtureFiles) {
+        [IO.File]::WriteAllText((Join-Path $packageFixture $fileName), "fixture-$fileName")
+    }
+    $fixtureHashes = foreach ($fileName in $packageFixtureFiles) {
+        $digest = (Get-FileHash -LiteralPath (Join-Path $packageFixture $fileName) -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$digest  $fileName"
+    }
+    [IO.File]::WriteAllLines((Join-Path $packageFixture 'SHA256SUMS.txt'), $fixtureHashes, [Text.Encoding]::ASCII)
+    $fixtureManifest = [ordered]@{ package = 'ClaudeEnv package fixture'; files = $packageFixtureFiles }
+    $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packageFixture 'package.json') -Encoding UTF8
+    Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'Test-CustomerPackage.ps1'),
+        '-PackageDirectory', $packageFixture
+    )
+    [IO.File]::WriteAllText((Join-Path $packageFixture 'unexpected.bin'), 'unexpected package file')
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'Test-CustomerPackage.ps1') -PackageDirectory $packageFixture -Json | Out-Null
+    if ($LASTEXITCODE -ne 2) { throw "Customer package tamper fixture returned unexpected exit code $LASTEXITCODE." }
+    Write-Host 'Customer package integrity fixture=PASS'
+
     $nodeTests = Get-ChildItem -LiteralPath $root -File -Filter '*.test.mjs' |
         ForEach-Object { $_.FullName }
     Invoke-CheckedProcess -Executable $node -Arguments (@('--test') + $nodeTests)

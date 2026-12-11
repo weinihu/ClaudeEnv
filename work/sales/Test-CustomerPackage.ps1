@@ -19,7 +19,7 @@ if (!(Test-Path -LiteralPath $PackageDirectory -PathType Container)) {
 $root = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $manifestPath = Join-Path $root 'package.json'
 $hashPath = Join-Path $root 'SHA256SUMS.txt'
-foreach ($required in @('package.json', 'SHA256SUMS.txt', 'INSTALL.md', 'Install-ClaudeEnv.cmd', 'Restore-ClaudeEnv.cmd')) {
+foreach ($required in @('package.json', 'SHA256SUMS.txt', 'INSTALL.md', 'Install-ClaudeEnv.cmd', 'Restore-ClaudeEnv.cmd', 'THIRD_PARTY_NOTICES.md')) {
     Add-Check "Package file: $required" (Test-Path -LiteralPath (Join-Path $root $required) -PathType Leaf) (Join-Path $root $required) 'package'
 }
 
@@ -33,10 +33,18 @@ $manifestFiles = @()
 if ($manifest) {
     $manifestFiles = @($manifest.files | ForEach-Object { [string]$_ })
     Add-Check 'package.json file list' ($manifestFiles.Count -ge 9) ("$($manifestFiles.Count) files listed") 'package'
+    $uniqueManifestFiles = @($manifestFiles | Sort-Object -Unique)
+    Add-Check 'package.json file list is unique' ($uniqueManifestFiles.Count -eq $manifestFiles.Count) ("$($manifestFiles.Count - $uniqueManifestFiles.Count) duplicate entries") 'package'
     foreach ($name in $manifestFiles) {
         $safeName = [IO.Path]::GetFileName($name)
         Add-Check "Manifest file: $safeName" ($safeName -eq $name -and (Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)) $name 'package'
     }
+    $actualPackageFiles = @(Get-ChildItem -LiteralPath $root -File |
+        Where-Object { $_.Name -notin @('package.json', 'SHA256SUMS.txt') } |
+        ForEach-Object Name | Sort-Object)
+    $missingFromManifest = @($actualPackageFiles | Where-Object { $_ -notin $manifestFiles })
+    $unmaterializedFiles = @($manifestFiles | Where-Object { $_ -notin $actualPackageFiles })
+    Add-Check 'package.json covers every package file' ($missingFromManifest.Count -eq 0 -and $unmaterializedFiles.Count -eq 0) ("unlisted=[$($missingFromManifest -join ',')]; missing=[$($unmaterializedFiles -join ',')]") 'package'
 }
 
 $hashes = @{}
@@ -46,9 +54,17 @@ if (Test-Path -LiteralPath $hashPath -PathType Leaf) {
             Add-Check 'SHA256SUMS format' $false $line 'package'
             continue
         }
-        $hashes[$Matches[2]] = $Matches[1].ToLowerInvariant()
+        $hashName = $Matches[2]
+        if ([IO.Path]::GetFileName($hashName) -ne $hashName -or $hashes.ContainsKey($hashName)) {
+            Add-Check 'SHA256SUMS file names are unique basenames' $false $hashName 'package'
+            continue
+        }
+        $hashes[$hashName] = $Matches[1].ToLowerInvariant()
     }
     Add-Check 'SHA256SUMS file list' ($hashes.Count -eq $manifestFiles.Count) ("$($hashes.Count) hashes for $($manifestFiles.Count) files") 'package'
+    $unexpectedHashes = @($hashes.Keys | Where-Object { $_ -notin $manifestFiles })
+    $missingHashes = @($manifestFiles | Where-Object { $_ -notin $hashes.Keys })
+    Add-Check 'SHA256SUMS matches package manifest' ($unexpectedHashes.Count -eq 0 -and $missingHashes.Count -eq 0) ("unexpected=[$($unexpectedHashes -join ',')]; missing=[$($missingHashes -join ',')]") 'package'
     foreach ($name in $manifestFiles) {
         $path = Join-Path $root $name
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }

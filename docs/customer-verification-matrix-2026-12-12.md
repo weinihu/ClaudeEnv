@@ -11,7 +11,7 @@
 | Claude Desktop 路径发现 | `ClaudeDesktopLauncherTests` 通过，忽略 `Claude.cmd`，接受真实 `Claude.exe` |
 | Claude Desktop 代理启动参数 | 测试确认 `--proxy-server`、`--proxy-bypass-list`、HTTP(S)_PROXY、NO_PROXY 和清空 ALL_PROXY |
 | Windows 一键安装和还原入口 | 客户包包含 `Install-ClaudeEnv.cmd` 和 `Restore-ClaudeEnv.cmd` |
-| Windows 客户包完整性 | `Test-CustomerPackage.ps1` 校验 `package.json`、全部 SHA-256 和可选 Authenticode 发布者 |
+| Windows 客户包完整性 | `Test-CustomerPackage.ps1` 校验必需文件、清单覆盖、全部 SHA-256、第三方声明和可选 Authenticode 发布者；Windows source verification 还验证额外文件会被拒绝 |
 | macOS Rust SOCKS5 核心和 Swift 客户端 | GitHub macOS runner 通过 |
 | macOS provider 源码编译 | `NEAppProxyProvider`、SOCKS5 flow relay、失败熔断代码通过 macOS CI 编译 |
 | macOS 预览构件 | Preview 34 发布 Windows、Rust、Swift 和 Network Extension 源码压缩包 |
