@@ -115,10 +115,14 @@ internal sealed class ProtectionBrokerSession : IProtectionBrokerSession
     private int claudeProcessId;
     private string[] policyIds = new string[0];
     private bool prepared;
+    private bool preparing;
+    private bool preparationFailed;
     private bool resumed;
     private bool stopped;
+    private bool disposeInProgress;
     private bool dynamicClosed;
     private bool persistentRemoved;
+    private bool stopInProgress;
     private int disposed;
 
     private ProtectionBrokerSession(ProtectionBrokerLaunchRequest request, IProtectionBrokerProcess process)
@@ -149,33 +153,58 @@ internal sealed class ProtectionBrokerSession : IProtectionBrokerSession
     internal void AttachPrepared(string preparedAppContainerSid, int preparedAdapterProcessId,
         int preparedClaudeProcessId, int preparedAdapterPort, string[] preparedPolicyIds)
     {
-        if (preparedAdapterProcessId <= 0 || preparedClaudeProcessId <= 0)
-            throw new InvalidDataException("The protected broker returned invalid child process IDs.");
-        if (preparedAdapterPort != request.AdapterPort)
-            throw new InvalidDataException("The protected broker returned an unexpected adapter port.");
-        if (String.IsNullOrWhiteSpace(preparedAppContainerSid) ||
-            !String.Equals(preparedAppContainerSid, request.AppContainerSid, StringComparison.Ordinal))
-            throw new UnauthorizedAccessException("The protected broker returned an unexpected AppContainer SID.");
-        var sid = new SecurityIdentifier(preparedAppContainerSid);
-        if (!sid.Value.StartsWith("S-1-15-2-", StringComparison.Ordinal) || preparedPolicyIds == null || preparedPolicyIds.Length == 0)
-            throw new InvalidDataException("The protected broker returned invalid preparation metadata.");
-        var policies = new List<string>();
-        foreach (var policyId in preparedPolicyIds)
-        {
-            Guid parsed;
-            if (!Guid.TryParseExact(policyId, "D", out parsed) || !String.Equals(policyId, parsed.ToString("D"), StringComparison.Ordinal))
-                throw new InvalidDataException("The protected broker returned an invalid WFP policy identifier.");
-            if (policies.Contains(policyId)) throw new InvalidDataException("The protected broker returned duplicate WFP policy identifiers.");
-            policies.Add(policyId);
-        }
+        Exception validationFailure = null;
         lock (sync)
         {
-            if (prepared) throw new InvalidOperationException("The protected broker session is already prepared.");
-            appContainerSid = sid.Value;
-            adapterProcessId = preparedAdapterProcessId;
-            claudeProcessId = preparedClaudeProcessId;
-            policyIds = policies.ToArray();
-            prepared = true;
+            if (prepared || preparing || preparationFailed || stopped || disposed != 0)
+                throw new InvalidOperationException("The protected broker session is already prepared or stopping.");
+            preparing = true;
+            try
+            {
+                if (preparedAdapterProcessId <= 0 || preparedClaudeProcessId <= 0)
+                    throw new InvalidDataException("The protected broker returned invalid child process IDs.");
+                if (preparedAdapterPort != request.AdapterPort)
+                    throw new InvalidDataException("The protected broker returned an unexpected adapter port.");
+                if (String.IsNullOrWhiteSpace(preparedAppContainerSid) ||
+                    !String.Equals(preparedAppContainerSid, request.AppContainerSid, StringComparison.Ordinal))
+                    throw new UnauthorizedAccessException("The protected broker returned an unexpected AppContainer SID.");
+                var sid = new SecurityIdentifier(preparedAppContainerSid);
+                if (!sid.Value.StartsWith("S-1-15-2-", StringComparison.Ordinal) || preparedPolicyIds == null || preparedPolicyIds.Length == 0)
+                    throw new InvalidDataException("The protected broker returned invalid preparation metadata.");
+                var policies = new List<string>();
+                foreach (var policyId in preparedPolicyIds)
+                {
+                    Guid parsed;
+                    if (!Guid.TryParseExact(policyId, "D", out parsed) || !String.Equals(policyId, parsed.ToString("D"), StringComparison.Ordinal))
+                        throw new InvalidDataException("The protected broker returned an invalid WFP policy identifier.");
+                    if (policies.Contains(policyId)) throw new InvalidDataException("The protected broker returned duplicate WFP policy identifiers.");
+                    policies.Add(policyId);
+                }
+                appContainerSid = sid.Value;
+                adapterProcessId = preparedAdapterProcessId;
+                claudeProcessId = preparedClaudeProcessId;
+                policyIds = policies.ToArray();
+                prepared = true;
+            }
+            catch (Exception failure)
+            {
+                validationFailure = failure;
+                preparationFailed = true;
+            }
+            finally
+            {
+                preparing = false;
+                Monitor.PulseAll(sync);
+            }
+        }
+        if (validationFailure != null)
+        {
+            try
+            {
+                Dispose();
+            }
+            catch (Exception rollbackFailure) { throw new AggregateException("Protected broker preparation and rollback failed.", validationFailure, rollbackFailure); }
+            throw validationFailure;
         }
     }
 
@@ -197,8 +226,26 @@ internal sealed class ProtectionBrokerSession : IProtectionBrokerSession
 
     public void StopAndWait()
     {
-        lock (sync) { if (stopped) return; stopped = true; }
-        process.StopAndWait();
+        lock (sync)
+        {
+            while (stopInProgress)
+                Monitor.Wait(sync);
+            if (stopped) return;
+            stopInProgress = true;
+        }
+        try
+        {
+            process.StopAndWait();
+            lock (sync) { stopped = true; }
+        }
+        finally
+        {
+            lock (sync)
+            {
+                stopInProgress = false;
+                Monitor.PulseAll(sync);
+            }
+        }
     }
 
     public void CloseDynamicPermit()
@@ -213,9 +260,27 @@ internal sealed class ProtectionBrokerSession : IProtectionBrokerSession
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        try { StopAndWait(); }
-        finally { process.Dispose(); }
+        lock (sync)
+        {
+            while (disposeInProgress)
+                Monitor.Wait(sync);
+            if (disposed != 0) return;
+            disposeInProgress = true;
+        }
+        try
+        {
+            StopAndWait();
+            process.Dispose();
+            lock (sync) { disposed = 1; }
+        }
+        finally
+        {
+            lock (sync)
+            {
+                disposeInProgress = false;
+                Monitor.PulseAll(sync);
+            }
+        }
     }
 }
 
