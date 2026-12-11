@@ -1,0 +1,68 @@
+import XCTest
+@testable import ClaudeEnvMacClient
+
+final class MacClientTests: XCTestCase {
+    final class FakeBackend: MacNetworkExtensionBackend {
+        var installed: Socks5Endpoint?
+        var installCalls = 0
+        var removeCalls = 0
+        var failRemove = false
+
+        func install(endpoint: Socks5Endpoint) throws {
+            installed = endpoint
+            installCalls += 1
+        }
+
+        func remove() throws {
+            removeCalls += 1
+            if failRemove { throw MacProtectionError.backendFailed("remove failed") }
+            installed = nil
+        }
+    }
+
+    func testParsesAndRedactsSocks5Credentials() throws {
+        let endpoint = try Socks5Endpoint.parse("socks5://user:p%40ss@[2001:db8::1]:50101")
+        XCTAssertEqual(endpoint.host, "2001:db8::1")
+        XCTAssertEqual(endpoint.port, 50101)
+        XCTAssertEqual(endpoint.username, "user")
+        XCTAssertEqual(endpoint.password, "p@ss")
+        XCTAssertEqual(endpoint.redactedDescription, "socks5://[2001:db8::1]:50101")
+    }
+
+    func testHealthFailureNeverBecomesProtected() throws {
+        let backend = FakeBackend()
+        let controller = MacProtectionController(backend: backend)
+        XCTAssertThrowsError(try controller.deploy(endpoint: "socks5://user:pass@example.com:1080") { false })
+        XCTAssertEqual(controller.state, .tripped(reason: "health verification failed"))
+        XCTAssertEqual(backend.removeCalls, 1)
+    }
+
+    func testHealthCheckErrorRemovesInstalledBackendBeforeFailing() throws {
+        let backend = FakeBackend()
+        let controller = MacProtectionController(backend: backend)
+
+        XCTAssertThrowsError(try controller.deploy(endpoint: "socks5://example.com:1080") {
+            throw MacProtectionError.backendFailed("health check failed")
+        })
+        XCTAssertEqual(backend.removeCalls, 1)
+        XCTAssertNil(backend.installed)
+        if case .failed = controller.state { } else { XCTFail("health check errors must leave a failed state") }
+    }
+
+    func testTripAndRestoreReturnToUnprotected() throws {
+        let backend = FakeBackend()
+        let controller = MacProtectionController(backend: backend)
+        try controller.deploy(endpoint: "socks5://example.com:1080") { true }
+        XCTAssertEqual(controller.state, .protected(endpoint: "socks5://example.com:1080"))
+        try controller.trip(reason: "upstream unavailable")
+        XCTAssertEqual(controller.state, .tripped(reason: "upstream unavailable"))
+        try controller.restore()
+        XCTAssertEqual(controller.state, .unprotected)
+    }
+
+    func testUnavailableNetworkExtensionFailsClosed() {
+        let controller = MacProtectionController()
+        XCTAssertThrowsError(try controller.deploy(endpoint: "socks5://example.com:1080") { true })
+        if case .failed = controller.state { } else { XCTFail("unavailable Network Extension must never report Protected") }
+    }
+}

@@ -31,11 +31,13 @@ Run its checks with `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --c
 
 Native Rust tests on Windows also need the MSVC linker (`link.exe`) and Windows SDK, available through Visual Studio Build Tools' C++ workload. This development host does not have those tools, so the full Rust tests run in the GitHub Windows workflow.
 
+The macOS customer-client scaffold is under `macos-client/`. It provides SOCKS5 endpoint validation, deploy/restore state transitions, and a fail-closed default backend. Run `swift test --package-path macos-client` on macOS 13 or newer. A production macOS build still requires a signed Network Extension target, Apple entitlements, Developer ID signing and notarization, and host integration that attaches enforcement to Claude processes. Those platform integrations and real Claude process interception remain unverified.
+
 ## Current release state
 
 - Windows production customer executable: requires Clash Verge and is not a per-app guard.
 - Windows v2.6 preview: internal build, unsigned, and limited to client-managed Claude Code sessions.
-- macOS: the shared Rust parser, SOCKS5 transport, and loopback relay pass CI on Apple Silicon, but no customer client or Network Extension implementation is present.
+- macOS: the shared Rust parser, SOCKS5 transport, and loopback relay pass CI on Apple Silicon. The `macos-client` Swift scaffold validates and tracks deployment state, while Network Extension enforcement, signing, notarization, and real Claude process interception remain unverified.
 - Provider acceptance: the previously tested static SOCKS5 address timed out at TCP. Authentication and exit identity remain unverified.
 - GitHub publishing: the public source repository and Windows CI are active. No customer Release has been published, and GitHub CLI has no authenticated account on the build machine.
 - Preview tags matching `v*` now build Windows preview executables on a GitHub-hosted Windows runner, verify the macOS Rust core on Apple Silicon, upload both artifacts, and publish a prerelease. The workflow intentionally labels these artifacts as preview because signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, and the macOS customer client are still open.
