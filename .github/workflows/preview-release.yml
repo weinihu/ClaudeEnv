@@ -113,13 +113,16 @@ jobs:
           swift build --package-path macos-client -c release -v 2>&1 | tee -a swift-test.log
           build_status=${PIPESTATUS[0]}
           if [ "$test_status" -ne 0 ] || [ "$build_status" -ne 0 ]; then exit 1; fi
-          mkdir -p macos-client-artifact/NetworkExtension macos-client-artifact/Sources
+          mkdir -p macos-client-artifact
           cp macos-client/.build/release/claudeenv-mac macos-client-artifact/
           cp macos-client/README.md macos-client-artifact/
           cp macos-client/Package.swift macos-client-artifact/
-          cp macos-client/NetworkExtension/* macos-client-artifact/NetworkExtension/
-          cp macos-client/Sources/ClaudeEnvMacClient/ClaudeEnvAppProxyProvider.swift macos-client-artifact/Sources/
-          cp macos-client/Sources/ClaudeEnvMacClient/MacSocks5ProviderProtocol.swift macos-client-artifact/Sources/
+          cp -R macos-client/NetworkExtension macos-client-artifact/
+          cp -R macos-client/Sources macos-client-artifact/
+          cp -R macos-client/Tests macos-client-artifact/
+          swift test --package-path macos-client-artifact -v >> swift-test.log 2>&1
+          artifact_test_status=$?
+          if [ "$artifact_test_status" -ne 0 ]; then exit "$artifact_test_status"; fi
           ditto -c -k --sequesterRsrc --keepParent macos-client-artifact ClaudeEnv-macOS-NetworkExtension-Source.zip
 
       - name: Upload macOS Swift diagnostics
