@@ -46,8 +46,27 @@ internal sealed class ProtectionService : ServiceBase
 internal sealed class WindowsProtectionServiceRuntime : IProtectionServiceRuntime
 {
     private readonly object sync = new object();
+    private readonly ProtectionServiceSessionHost sessionHost;
     private ProtectionServiceControlServer controlServer;
     private bool running;
+
+    internal WindowsProtectionServiceRuntime() : this(ProtectionServiceSessionHost.CreateProduction()) { }
+
+    internal WindowsProtectionServiceRuntime(Func<ProtectionHostMessage, IProtectionBrokerSession> brokerFactory,
+        TimeSpan healthLease)
+        : this(new ProtectionServiceSessionHost(brokerFactory, healthLease)) { }
+
+    private WindowsProtectionServiceRuntime(ProtectionServiceSessionHost sessionHost)
+    {
+        if (sessionHost == null) throw new ArgumentNullException("sessionHost");
+        this.sessionHost = sessionHost;
+    }
+
+    internal Func<Stream, ProtectionPipePeerIdentity, byte[], ProtectionHostMessage, CancellationToken, Task>
+        CreateSessionHandler()
+    {
+        return sessionHost.Handle;
+    }
 
     public void Start()
     {
@@ -61,7 +80,7 @@ internal sealed class WindowsProtectionServiceRuntime : IProtectionServiceRuntim
                 WindowsWfpPolicySession.RemovePersistentState,
                 WindowsAppContainerProfileRecovery.TryDelete,
                 journals.Delete);
-            var server = ProtectionServiceControlServer.CreateProduction(RejectProtectedSessionUntilBrokerIsInstalled);
+            var server = ProtectionServiceControlServer.CreateProduction(CreateSessionHandler());
             try
             {
                 server.Start();
@@ -89,13 +108,6 @@ internal sealed class WindowsProtectionServiceRuntime : IProtectionServiceRuntim
         if (server != null) server.Dispose();
     }
 
-    private static Task RejectProtectedSessionUntilBrokerIsInstalled(Stream pipe, ProtectionPipePeerIdentity peer,
-        byte[] runToken, ProtectionHostMessage start, CancellationToken stop)
-    {
-        ProtectionHostMessage.Write(pipe, ProtectionHostMessage.CreateError(runToken,
-            "SESSION_HOST_UNAVAILABLE", "The protected Claude session host is not installed yet."));
-        return Task.FromResult(0);
-    }
 }
 
 internal static class ProtectionServiceExecutable
