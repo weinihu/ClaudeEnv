@@ -4,8 +4,8 @@ using System.Collections.Generic;
 internal static class ProtectionServiceRecoveryCoordinator
 {
     internal static void Recover(IEnumerable<ProtectionSessionJournal> journals,
-        Action<WindowsWfpPolicyIdentity> removeWfpState, Action<string> removeAppContainerProfile,
-        Action<WindowsWfpPolicyIdentity, string> removeJournal)
+        Action<WindowsWfpPolicyIdentity> removeWfpState, Func<string, string, bool> removeAppContainerProfile,
+        Action<WindowsWfpPolicyIdentity, string, string> removeJournal)
     {
         if (journals == null) throw new ArgumentNullException("journals");
         if (removeWfpState == null) throw new ArgumentNullException("removeWfpState");
@@ -16,8 +16,8 @@ internal static class ProtectionServiceRecoveryCoordinator
         {
             if (journal == null) throw new InvalidOperationException("A protected session recovery journal is missing.");
             removeWfpState(journal.Identity);
-            removeAppContainerProfile(journal.AppContainerProfileName);
-            removeJournal(journal.Identity, journal.AppContainerProfileName);
+            if (!removeAppContainerProfile(journal.UserSid, journal.AppContainerProfileName)) continue;
+            removeJournal(journal.Identity, journal.AppContainerProfileName, journal.UserSid);
         }
     }
 }

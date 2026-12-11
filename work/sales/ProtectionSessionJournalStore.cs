@@ -43,9 +43,9 @@ internal sealed class ProtectionSessionJournalStore
     }
 #endif
 
-    internal void Write(WindowsWfpPolicyIdentity identity, string appContainerProfileName)
+    internal void Write(WindowsWfpPolicyIdentity identity, string appContainerProfileName, string userSid)
     {
-        var contents = ProtectionSessionJournal.Serialize(identity, appContainerProfileName);
+        var contents = ProtectionSessionJournal.Serialize(identity, appContainerProfileName, userSid);
         var destination = JournalPath(identity.RunId);
         lock (Sync)
         {
@@ -142,14 +142,14 @@ internal sealed class ProtectionSessionJournalStore
         }
     }
 
-    internal void Delete(WindowsWfpPolicyIdentity identity, string appContainerProfileName)
+    internal void Delete(WindowsWfpPolicyIdentity identity, string appContainerProfileName, string userSid)
     {
         if (identity == null) throw new ArgumentNullException("identity");
         var path = JournalPath(identity.RunId);
         lock (Sync)
         {
             if (!EnsureRoot(false)) return;
-            var expected = ProtectionSessionJournal.Serialize(identity, appContainerProfileName);
+            var expected = ProtectionSessionJournal.Serialize(identity, appContainerProfileName, userSid);
             var ownedPaths = new List<string>();
             if (File.Exists(path))
             {

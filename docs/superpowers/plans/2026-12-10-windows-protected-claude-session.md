@@ -158,7 +158,7 @@ Use the signed service binary under `%ProgramFiles%\ClaudeEnv`, exact service na
 
 Verify the process remains suspended until the local relay and health lease pass, then resumes after `Resume`. Trip the existing health lease and verify the helper closes the process tree and relay. Close the UI pipe without `Stop` and verify the same cleanup.
 
-Completed substeps include fixtures for lifecycle ordering, monotonic lease renewal and expiry, resume failure, UI and broker disconnects, concurrent cleanup retry, strict per-run recovery journal parsing, atomic persistence, interrupted-write recovery, and WFP/profile/journal cleanup ordering. Step 5 remains open until these components are wired into the actual `ServiceBase`, authenticated UI and broker pipes, interactive-session token, process job, and service health monitor, then exercised with real service-controlled Claude startup and disconnect behavior.
+Completed substeps include fixtures for lifecycle ordering, monotonic lease renewal and expiry, resume failure, UI and broker disconnects, concurrent cleanup retry, strict per-run recovery journal parsing, atomic persistence, interrupted-write recovery, WFP/profile/journal cleanup ordering, owner-user SID validation for domain and Entra ID accounts, and deferred profile cleanup when the owner has no live session token. Step 5 remains open until these components are wired into the actual `ServiceBase`, authenticated UI and broker pipes, interactive-session token, process job, and service health monitor, then exercised with real service-controlled Claude startup and disconnect behavior.
 
 - [ ] **Step 6: Review the task**
 

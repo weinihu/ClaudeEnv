@@ -102,6 +102,7 @@ try {
         "$root\ProtectionPipeServer.cs", "$root\ProtectionPipePeerIdentity.cs", "$root\ProtectionPipeAuthenticator.cs",
         "$root\ProtectionHostMessage.cs", "$root\ProtectionDisconnectCoordinator.cs", "$root\ProtectionServiceRunCoordinator.cs",
         "$root\ProtectionSessionJournal.cs", "$root\ProtectionSessionJournalStore.cs", "$root\ProtectionServiceRecoveryCoordinator.cs",
+        "$root\WindowsAppContainerProfileRecovery.cs",
         "$lib\Mihomo.cs", "$lib\ProxyChain.cs", "$lib\SecureDnsProxy.cs", "$lib\BrowserSettings.cs")
     $sources += $protectionSources
     & $compiler @shared /target:winexe "/out:$Output" @sources

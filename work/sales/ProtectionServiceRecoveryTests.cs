@@ -13,7 +13,7 @@ internal static class ProtectionServiceRecoveryTests
         var journalType = typeof(SalesTests).Assembly.GetType("ProtectionSessionJournal", false);
         Check(journalType != null, "production API missing: ProtectionSessionJournal");
         var serialize = RequireMethod(journalType, "Serialize", typeof(string),
-            typeof(WindowsWfpPolicyIdentity), typeof(string));
+            typeof(WindowsWfpPolicyIdentity), typeof(string), typeof(string));
         var parse = RequireMethod(journalType, "Parse", journalType, typeof(string));
 
         var profileName = "ClaudeEnv." + Guid.NewGuid().ToString("N");
@@ -22,8 +22,9 @@ internal static class ProtectionServiceRecoveryTests
         try
         {
             var sid = new SecurityIdentifier(profileSid).Value;
+            var userSid = WindowsIdentity.GetCurrent().User.Value;
             var identity = WindowsWfpPolicySession.Prepare(sid, 51234);
-            var contents = (string)Invoke(serialize, null, identity, profileName);
+            var contents = (string)Invoke(serialize, null, identity, profileName, userSid);
             var parsed = Invoke(parse, null, contents);
             var restoredIdentity = (WindowsWfpPolicyIdentity)Property(parsed, "Identity");
             Check(restoredIdentity.RunId == identity.RunId && restoredIdentity.ProviderKey == identity.ProviderKey &&
@@ -36,6 +37,8 @@ internal static class ProtectionServiceRecoveryTests
                     "journal round trip preserves each persistent filter key");
             Check((string)Property(parsed, "AppContainerProfileName") == profileName,
                 "journal round trip preserves the AppContainer profile to remove");
+            Check((string)Property(parsed, "UserSid") == userSid,
+                "journal round trip preserves the Windows user that owns the AppContainer profile");
             Check(contents.IndexOf("\r", StringComparison.Ordinal) < 0 && contents.EndsWith("\n", StringComparison.Ordinal),
                 "journal format uses canonical LF records and a final newline");
 
@@ -49,12 +52,16 @@ internal static class ProtectionServiceRecoveryTests
                 "journal rejects an invalid profile name");
             Expect<System.IO.InvalidDataException>(() => Invoke(parse, null, contents.Replace(identity.RunId.ToString("D"),
                 Guid.Empty.ToString("D"))), "journal rejects an empty run identity");
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null).Value;
+            Expect<System.IO.InvalidDataException>(() => Invoke(parse, null, contents.Replace(userSid, systemSid)),
+                "journal rejects a service identity as the profile owner");
             Expect<System.IO.InvalidDataException>(() => Invoke(parse, null, contents.Replace("\n", "\r\n")),
                 "journal rejects noncanonical line endings");
             Expect<System.IO.InvalidDataException>(() => Invoke(parse, null, new string('x', 4097)),
                 "journal rejects oversized recovery records");
-            TestRecoveryOrder(parsed, parse, contents);
-            TestJournalStore(journalType, identity, profileName, contents);
+            TestRecoveryOrder(parsed, parse, contents, userSid);
+            TestJournalStore(journalType, identity, profileName, userSid, contents);
+            TestProfileOwnerSession(userSid, profileName);
             TestProgramDataAncestors();
         }
         finally
@@ -62,6 +69,44 @@ internal static class ProtectionServiceRecoveryTests
             FreeSid(profileSid);
             DeleteProfile(profileName);
         }
+    }
+
+    private static void TestProfileOwnerSession(string userSid, string profileName)
+    {
+        var assembly = typeof(SalesTests).Assembly;
+        var ownerSidType = assembly.GetType("ProtectionUserSid", false);
+        var sessionType = assembly.GetType("ProtectionProfileSession", false);
+        var recoveryType = assembly.GetType("WindowsAppContainerProfileRecovery", false);
+        Check(ownerSidType != null && sessionType != null && recoveryType != null,
+            "production API missing: user-token AppContainer profile recovery");
+        var validateUserSid = RequireMethod(ownerSidType, "Validate", typeof(string), typeof(string));
+        var entraUserSid = "S-1-12-1-101-202-303-404";
+        Check((string)Invoke(validateUserSid, null, entraUserSid) == entraUserSid,
+            "user SID validation accepts Microsoft Entra ID accounts");
+        Expect<ArgumentException>(() => Invoke(validateUserSid, null,
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null).Value),
+            "user SID validation rejects service and machine principals");
+        var create = sessionType.GetMethod("CreateFixture", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+            null, new[] { typeof(string), typeof(Action<string>) }, null);
+        Check(create != null, "user-session fixture factory is missing");
+        var tryDelete = RequireMethod(recoveryType, "TryDelete", typeof(bool), typeof(string), typeof(string),
+            typeof(System.Collections.Generic.IEnumerable<>).MakeGenericType(sessionType));
+
+        var calls = new System.Collections.Generic.List<string>();
+        var wrongOwner = create.Invoke(null, new object[] { "S-1-5-21-100-200-300-1001", (Action<string>)(name => calls.Add("wrong:" + name)) });
+        var noSession = Array.CreateInstance(sessionType, 1);
+        noSession.SetValue(wrongOwner, 0);
+        Check(!(bool)Invoke(tryDelete, null, userSid, profileName, noSession) && calls.Count == 0,
+            "profile recovery defers when no live session token matches the recorded user SID");
+
+        var matchingOwner = create.Invoke(null, new object[] { userSid, (Action<string>)(name => calls.Add("owner:" + name)) });
+        var sessions = Array.CreateInstance(sessionType, 2);
+        sessions.SetValue(wrongOwner, 0);
+        sessions.SetValue(matchingOwner, 1);
+        Check((bool)Invoke(tryDelete, null, userSid, profileName, sessions),
+            "profile recovery uses the token belonging to the journal owner");
+        Check(calls.Count == 1 && calls[0] == "owner:" + profileName,
+            "profile recovery deletes only the recorded profile under the matching user token");
     }
 
     private static void TestProgramDataAncestors()
@@ -80,7 +125,7 @@ internal static class ProtectionServiceRecoveryTests
     }
 
     private static void TestJournalStore(Type journalType, WindowsWfpPolicyIdentity identity,
-        string profileName, string contents)
+        string profileName, string userSid, string contents)
     {
         var storeType = typeof(SalesTests).Assembly.GetType("ProtectionSessionJournalStore", false);
         Check(storeType != null, "production API missing: ProtectionSessionJournalStore");
@@ -91,11 +136,11 @@ internal static class ProtectionServiceRecoveryTests
         try
         {
             var store = createFixture.Invoke(null, new object[] { root });
-            var write = RequireInstanceMethod(storeType, "Write", typeof(void), typeof(WindowsWfpPolicyIdentity), typeof(string));
+            var write = RequireInstanceMethod(storeType, "Write", typeof(void), typeof(WindowsWfpPolicyIdentity), typeof(string), typeof(string));
             var readAll = RequireInstanceMethod(storeType, "ReadAll", typeof(System.Collections.Generic.IEnumerable<>).MakeGenericType(journalType));
-            var delete = RequireInstanceMethod(storeType, "Delete", typeof(void), typeof(WindowsWfpPolicyIdentity), typeof(string));
-            Invoke(write, store, identity, profileName);
-            Invoke(write, store, identity, profileName);
+            var delete = RequireInstanceMethod(storeType, "Delete", typeof(void), typeof(WindowsWfpPolicyIdentity), typeof(string), typeof(string));
+            Invoke(write, store, identity, profileName, userSid);
+            Invoke(write, store, identity, profileName, userSid);
             var recovered = new System.Collections.Generic.List<object>();
             foreach (var journal in (System.Collections.IEnumerable)Invoke(readAll, store)) recovered.Add(journal);
             Check(recovered.Count == 1 && (string)Property(recovered[0], "AppContainerProfileName") == profileName,
@@ -115,7 +160,7 @@ internal static class ProtectionServiceRecoveryTests
             foreach (var journal in (System.Collections.IEnumerable)Invoke(readAll, store)) recovered.Add(journal);
             Check(recovered.Count == 1 && (string)Property(recovered[0], "AppContainerProfileName") == profileName,
                 "startup enumerates and validates an interrupted temporary journal");
-            Invoke(delete, store, identity, profileName);
+            Invoke(delete, store, identity, profileName, userSid);
             Check(System.IO.Directory.GetFiles(root, "*.session").Length == 0 &&
                 System.IO.Directory.GetFiles(root, "*.tmp").Length == 0,
                 "journal store removes both canonical and interrupted records after recovery");
@@ -132,12 +177,13 @@ internal static class ProtectionServiceRecoveryTests
         }
     }
 
-    private static void TestRecoveryOrder(object firstJournal, MethodInfo parse, string contents)
+    private static void TestRecoveryOrder(object firstJournal, MethodInfo parse, string contents, string userSid)
     {
         var recoveryType = typeof(SalesTests).Assembly.GetType("ProtectionServiceRecoveryCoordinator", false);
         Check(recoveryType != null, "production API missing: ProtectionServiceRecoveryCoordinator");
         var recover = RequireMethod(recoveryType, "Recover", typeof(void), typeof(System.Collections.Generic.IEnumerable<>).MakeGenericType(firstJournal.GetType()),
-            typeof(Action<WindowsWfpPolicyIdentity>), typeof(Action<string>), typeof(Action<WindowsWfpPolicyIdentity, string>));
+            typeof(Action<WindowsWfpPolicyIdentity>), typeof(Func<string, string, bool>),
+            typeof(Action<WindowsWfpPolicyIdentity, string, string>));
         var secondJournal = Invoke(parse, null, contents);
 
         var journalList = Array.CreateInstance(firstJournal.GetType(), 2);
@@ -145,8 +191,10 @@ internal static class ProtectionServiceRecoveryTests
         journalList.SetValue(secondJournal, 1);
         var actions = new System.Collections.Generic.List<string>();
         var removeWfp = new Action<WindowsWfpPolicyIdentity>(identity => actions.Add("wfp:" + identity.RunId));
-        var removeProfile = new Action<string>(profile => actions.Add("profile:" + profile));
-        var removeJournal = new Action<WindowsWfpPolicyIdentity, string>((identity, profile) => actions.Add("journal:" + profile));
+        var removeProfile = new Func<string, string, bool>((profile, ownerSid) =>
+        { actions.Add("profile:" + ownerSid + ":" + profile); return true; });
+        var removeJournal = new Action<WindowsWfpPolicyIdentity, string, string>((identity, profile, ownerSid) =>
+            actions.Add("journal:" + ownerSid + ":" + profile));
         Invoke(recover, null, journalList, removeWfp, removeProfile, removeJournal);
         Check(actions.Count == 6 && actions[0].StartsWith("wfp:", StringComparison.Ordinal) &&
             actions[1].StartsWith("profile:", StringComparison.Ordinal) &&
@@ -158,14 +206,25 @@ internal static class ProtectionServiceRecoveryTests
 
         actions.Clear();
         var removeWfpRetry = new Action<WindowsWfpPolicyIdentity>(identity => actions.Add("wfp:" + identity.RunId));
-        var removeProfileFails = new Action<string>(profile => { actions.Add("profile:" + profile); throw new InvalidOperationException("injected profile cleanup failure"); });
-        var removeJournalMustNotRun = new Action<WindowsWfpPolicyIdentity, string>((identity, profile) =>
+        var removeProfileFails = new Func<string, string, bool>((profile, ownerSid) =>
+        { actions.Add("profile:" + profile); throw new InvalidOperationException("injected profile cleanup failure"); });
+        var removeJournalMustNotRun = new Action<WindowsWfpPolicyIdentity, string, string>((identity, profile, ownerSid) =>
             { throw new InvalidOperationException("journal deleted before profile cleanup"); });
         Expect<InvalidOperationException>(() => Invoke(recover, null, journalList,
             removeWfpRetry, removeProfileFails, removeJournalMustNotRun), "profile cleanup failure did not stop recovery");
         Check(actions.Count == 2 && actions[0].StartsWith("wfp:", StringComparison.Ordinal) &&
             actions[1].StartsWith("profile:", StringComparison.Ordinal),
             "startup recovery preserves the journal when AppContainer profile removal fails");
+
+        actions.Clear();
+        var noSession = new Func<string, string, bool>((profile, ownerSid) =>
+        { actions.Add("profile-deferred:" + ownerSid + ":" + profile); return false; });
+        Invoke(recover, null, journalList, removeWfp, noSession, removeJournalMustNotRun);
+        Check(actions.Count == 4 && actions[0].StartsWith("wfp:", StringComparison.Ordinal) &&
+            actions[1].StartsWith("profile-deferred:", StringComparison.Ordinal) &&
+            actions[2].StartsWith("wfp:", StringComparison.Ordinal) &&
+            actions[3].StartsWith("profile-deferred:", StringComparison.Ordinal),
+            "startup clears stale WFP state and defers AppContainer deletion when its owner has no session token");
     }
 
     private static MethodInfo RequireMethod(Type type, string name, Type result, params Type[] parameters)

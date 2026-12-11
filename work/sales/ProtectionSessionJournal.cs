@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 
 internal sealed class ProtectionSessionJournal
 {
-    private const string Version = "ClaudeEnv-Protected-Session-v1";
+    private const string Version = "ClaudeEnv-Protected-Session-v2";
     private const int MaximumLength = 4096;
     private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
     private static readonly Regex ProfileNamePattern = new Regex(@"\AClaudeEnv\.[0-9a-f]{32}\z",
@@ -16,16 +16,18 @@ internal sealed class ProtectionSessionJournal
 
     internal WindowsWfpPolicyIdentity Identity { get; private set; }
     internal string AppContainerProfileName { get; private set; }
+    internal string UserSid { get; private set; }
 
-    private ProtectionSessionJournal(WindowsWfpPolicyIdentity identity, string appContainerProfileName)
+    private ProtectionSessionJournal(WindowsWfpPolicyIdentity identity, string appContainerProfileName, string userSid)
     {
         Identity = identity;
         AppContainerProfileName = appContainerProfileName;
+        UserSid = userSid;
     }
 
-    internal static string Serialize(WindowsWfpPolicyIdentity identity, string appContainerProfileName)
+    internal static string Serialize(WindowsWfpPolicyIdentity identity, string appContainerProfileName, string userSid)
     {
-        Validate(identity, appContainerProfileName);
+        Validate(identity, appContainerProfileName, userSid);
         var lines = new[] {
             Version,
             identity.RunId.ToString("D"),
@@ -38,7 +40,8 @@ internal sealed class ProtectionSessionJournal
             identity.PersistentFilterKeys[1].ToString("D"),
             identity.PersistentFilterKeys[2].ToString("D"),
             identity.PersistentFilterKeys[3].ToString("D"),
-            Convert.ToBase64String(StrictUtf8.GetBytes(appContainerProfileName))
+            Convert.ToBase64String(StrictUtf8.GetBytes(appContainerProfileName)),
+            new SecurityIdentifier(userSid).Value
         };
         var contents = String.Join("\n", lines) + "\n";
         if (StrictUtf8.GetByteCount(contents) > MaximumLength)
@@ -55,7 +58,7 @@ internal sealed class ProtectionSessionJournal
                 throw InvalidJournal();
 
             var lines = contents.Split('\n');
-            if (lines.Length != 13 || lines[12].Length != 0 || lines[0] != Version)
+            if (lines.Length != 14 || lines[13].Length != 0 || lines[0] != Version)
                 throw InvalidJournal();
 
             var runId = ParseGuid(lines[1]);
@@ -90,8 +93,12 @@ internal sealed class ProtectionSessionJournal
             if (!String.Equals(Convert.ToBase64String(profileBytes), lines[11], StringComparison.Ordinal))
                 throw InvalidJournal();
             var profileName = StrictUtf8.GetString(profileBytes);
-            Validate(identity, profileName);
-            return new ProtectionSessionJournal(identity, profileName);
+            SecurityIdentifier userSid;
+            try { userSid = new SecurityIdentifier(lines[12]); }
+            catch (ArgumentException) { throw InvalidJournal(); }
+            if (!String.Equals(userSid.Value, lines[12], StringComparison.Ordinal)) throw InvalidJournal();
+            Validate(identity, profileName, userSid.Value);
+            return new ProtectionSessionJournal(identity, profileName, userSid.Value);
         }
         catch (InvalidDataException) { throw; }
         catch (Exception error)
@@ -111,12 +118,14 @@ internal sealed class ProtectionSessionJournal
         return parsed;
     }
 
-    private static void Validate(WindowsWfpPolicyIdentity identity, string profileName)
+    private static void Validate(WindowsWfpPolicyIdentity identity, string profileName, string userSid)
     {
         try { WindowsWfpPolicySession.ValidateRecoveryIdentity(identity); }
         catch (ArgumentException) { throw InvalidJournal(); }
         if (identity == null || String.IsNullOrEmpty(profileName) || !ProfileNamePattern.IsMatch(profileName))
             throw InvalidJournal();
+        try { ProtectionUserSid.Validate(userSid); }
+        catch (ArgumentException) { throw InvalidJournal(); }
 
         IntPtr derivedSid;
         var result = DeriveAppContainerSidFromAppContainerName(profileName, out derivedSid);
