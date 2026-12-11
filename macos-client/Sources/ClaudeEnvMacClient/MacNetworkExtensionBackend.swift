@@ -54,7 +54,9 @@ public final class SystemNetworkExtensionBackend: MacNetworkExtensionBackend {
             endpoint: endpoint,
             providerBundleIdentifier: providerBundleIdentifier,
             claudeBundleIdentifiers: claudeBundleIdentifiers)
-        let manager = try loadManager()
+        guard let manager = try loadManager(createIfMissing: true) else {
+            throw MacProtectionError.backendFailed("Network Extension manager could not be created")
+        }
         let tunnel = NETunnelProviderProtocol()
         tunnel.providerBundleIdentifier = configuration.providerBundleIdentifier
         tunnel.serverAddress = configuration.redactedEndpoint
@@ -76,16 +78,27 @@ public final class SystemNetworkExtensionBackend: MacNetworkExtensionBackend {
     }
 
     public func remove() throws {
-        let manager = try loadManager()
+        guard let manager = try loadManager(createIfMissing: false) else { return }
         try remove(manager)
     }
 
     public func healthCheck() throws -> Bool {
-        let manager = try loadManager()
+        guard let manager = try loadManager(createIfMissing: false) else { return false }
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            switch manager.connection.status {
+            case .connected:
+                return true
+            case .invalid, .disconnected, .disconnecting:
+                return false
+            default:
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
         return manager.connection.status == .connected
     }
 
-    private func loadManager() throws -> NETunnelProviderManager {
+    private func loadManager(createIfMissing: Bool) throws -> NETunnelProviderManager? {
         let managers: [NETunnelProviderManager] = try waitForResult { completion in
             NETunnelProviderManager.loadAllFromPreferences { values, error in
                 completion(values ?? [], error)
@@ -94,7 +107,7 @@ public final class SystemNetworkExtensionBackend: MacNetworkExtensionBackend {
         return managers.first(where: { manager in
             guard let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol else { return false }
             return tunnel.providerBundleIdentifier == providerBundleIdentifier
-        }) ?? NETunnelProviderManager()
+        }) ?? (createIfMissing ? NETunnelProviderManager() : nil)
     }
 
     private func save(_ manager: NETunnelProviderManager) throws {
