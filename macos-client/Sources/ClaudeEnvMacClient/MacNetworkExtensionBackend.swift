@@ -63,16 +63,17 @@ public final class SystemNetworkExtensionBackend: MacNetworkExtensionBackend {
         tunnel.providerConfiguration = configuration.providerConfiguration
         manager.protocolConfiguration = tunnel
         manager.localizedDescription = "ClaudeEnv protected Claude traffic"
-        manager.appRules = configuration.claudeBundleIdentifiers.map {
+        let perAppManager = manager.forPerAppVPN()
+        perAppManager.appRules = configuration.claudeBundleIdentifiers.map {
             NEAppRule(signingIdentifier: $0, designatedRequirement: "anchor apple")
         }
-        manager.isEnabled = true
+        perAppManager.isEnabled = true
 
-        try save(manager)
+        try save(perAppManager)
         do {
-            try manager.connection.startVPNTunnel()
+            try perAppManager.connection.startVPNTunnel()
         } catch {
-            try? remove(manager)
+            try? remove(perAppManager)
             throw MacProtectionError.backendFailed("Network Extension could not start: \(error)")
         }
     }
