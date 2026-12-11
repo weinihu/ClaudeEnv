@@ -78,4 +78,15 @@ final class MacClientTests: XCTestCase {
         XCTAssertThrowsError(try controller.deploy(endpoint: "socks5://example.com:1080") { true })
         if case .failed(_) = controller.state { } else { XCTFail("unavailable Network Extension must never report Protected") }
     }
+
+    func testPersistentStateRoundTripsAndInterruptedStatesFailClosed() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = MacProtectionStateStore(url: directory.appendingPathComponent("state.json"))
+        try store.write(.protected(endpoint: "socks5://example.com:1080"))
+        XCTAssertEqual(try store.read(), .protected(endpoint: "socks5://example.com:1080"))
+        try store.write(.provisioning)
+        XCTAssertEqual(try store.read(), .failed(reason: "previous protection operation was interrupted"))
+        try store.clear()
+        XCTAssertEqual(try store.read(), .unprotected)
+    }
 }

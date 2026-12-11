@@ -144,6 +144,23 @@ public final class MacProtectionController {
         }
     }
 
+    public func restorePersistedState() throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
+
+        do {
+            try backend.remove()
+            lock.lock()
+            currentState = .unprotected
+            lock.unlock()
+        } catch {
+            lock.lock()
+            currentState = .failed(reason: String(describing: error))
+            lock.unlock()
+            throw error
+        }
+    }
+
     private func beginProvisioning() throws {
         lock.lock()
         defer { lock.unlock() }
