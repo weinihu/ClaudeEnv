@@ -21,6 +21,10 @@ internal static class ClaudeDesktopLauncherTests
             Check(String.Equals(ClaudeCodeLauncher.ResolveDesktopExecutable(executable), executable,
                 StringComparison.OrdinalIgnoreCase), "desktop resolver changed the executable path");
             var start = ClaudeDesktopLauncher.CreateStartInfo(executable, new Uri("http://127.0.0.1:29365"), folder);
+            Check(start.Arguments.Contains("--proxy-server=\"http://127.0.0.1:29365\""),
+                "desktop launcher did not pass Electron proxy-server");
+            Check(start.Arguments.Contains("--proxy-bypass-list=\"localhost;127.0.0.1;::1\""),
+                "desktop launcher did not pass Electron proxy-bypass-list");
             Check(start.EnvironmentVariables["HTTP_PROXY"] == "http://127.0.0.1:29365",
                 "desktop launcher did not set HTTP_PROXY");
             Check(start.EnvironmentVariables["HTTPS_PROXY"] == "http://127.0.0.1:29365",

@@ -36,7 +36,8 @@ internal static class ClaudeDesktopLauncher
         var proxyUrl = "http://" + proxyHost + ":" + proxy.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var start = new ProcessStartInfo(Path.GetFullPath(executable)) {
             UseShellExecute = false,
-            WorkingDirectory = Path.GetFullPath(workingDirectory)
+            WorkingDirectory = Path.GetFullPath(workingDirectory),
+            Arguments = "--proxy-server=\"" + proxyUrl + "\" --proxy-bypass-list=\"localhost;127.0.0.1;::1\""
         };
         start.EnvironmentVariables["HTTP_PROXY"] = proxyUrl;
         start.EnvironmentVariables["HTTPS_PROXY"] = proxyUrl;
