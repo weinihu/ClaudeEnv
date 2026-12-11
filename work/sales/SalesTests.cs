@@ -64,6 +64,16 @@ internal static class SalesTests
             ProtectionServiceRecoveryTests.Run();
             return;
         }
+        if (args.Length == 1 && args[0] == "--protection-service-host")
+        {
+            ProtectionServiceHostTests.Run(null);
+            return;
+        }
+        if (args.Length == 2 && args[0] == "--protection-service-host")
+        {
+            ProtectionServiceHostTests.Run(args[1]);
+            return;
+        }
         if (args.Length == 2 && args[0] == ProtectionControlTests.ClientMode)
         {
             ProtectionControlTests.RunPipeClient(args[1]);

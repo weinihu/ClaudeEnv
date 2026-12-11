@@ -40,10 +40,15 @@ try {
 
     $clientPreview = Join-Path $testRoot 'ClaudeEnv-Preview.exe'
     $clientTests = Join-Path $testRoot 'ClaudeEnv-ClientTests.exe'
+    $protectionServicePreview = Join-Path $testRoot 'ClaudeEnvProtection.exe'
     Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build.ps1'),
-        '-StandaloneTrial', '-PrivateRuntimePreview', '-Output', $clientPreview, '-TestsOutput', $clientTests
+        '-StandaloneTrial', '-PrivateRuntimePreview', '-Output', $clientPreview, '-TestsOutput', $clientTests,
+        '-ProtectionServiceOutput', $protectionServicePreview
     )
+    if (!(Test-Path -LiteralPath $protectionServicePreview -PathType Leaf)) {
+        throw 'The ClaudeEnv protection service executable was not built as a complete Windows service image.'
+    }
 
     foreach ($mode in @('--protected-host-protocol', '--adapter-tunnel-protocol', '--protected-connect-parser',
             '--protected-connect-listener', '--protected-wfp-policy', '--protected-control-pipe', '--protection-service-install',
@@ -51,6 +56,8 @@ try {
         Write-Host "Running Windows client fixture $mode"
         Invoke-CheckedProcess -Executable $clientTests -Arguments @($mode)
     }
+    Write-Host 'Running Windows service image fixture'
+    Invoke-CheckedProcess -Executable $clientTests -Arguments @('--protection-service-host', $protectionServicePreview)
 
     $policy = Join-Path $root 'policy.json'
     foreach ($mode in @('', 'standalone-core', 'private-runtime', 'managed-claude')) {

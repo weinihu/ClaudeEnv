@@ -10,6 +10,7 @@ param(
     [int]$DemoPort = 9356,
     [string]$Output = (Join-Path $PSScriptRoot 'NetworkSettings-Claude-Sales.exe'),
     [string]$TestsOutput,
+    [string]$ProtectionServiceOutput,
     [string]$ProtectionSetupOutput,
     [string]$ProtectionPublisherThumbprint,
     [switch]$PrivateRuntimePreview
@@ -34,12 +35,22 @@ $protectionStaging = $null
 try {
     $protectionSources = @("$root\ProtectionServicePackage.cs", "$root\ProtectionServiceInstaller.cs",
         "$root\ProtectionServiceFileStore.cs", "$root\WindowsProtectionServiceOperations.cs")
+    $protectionServiceSources = @($protectionSources) + @(
+        "$root\WindowsWfpPolicySession.cs", "$root\ProtectionSessionJournal.cs",
+        "$root\ProtectionSessionJournalStore.cs", "$root\ProtectionServiceRecoveryCoordinator.cs",
+        "$root\WindowsAppContainerProfileRecovery.cs", "$root\ProtectionService.cs")
+
+    function Build-ProtectionServiceImage {
+        param([Parameter(Mandatory = $true)][string]$ServiceOutputPath)
+
+        $serviceArguments = @('/nologo', '/codepage:65001', '/optimize+', '/platform:x64', '/target:exe',
+            '/r:System.Core.dll', '/r:System.Security.dll', '/r:System.ServiceProcess.dll',
+            '/main:ProtectionServiceExecutable', "/out:$ServiceOutputPath")
+        & $compiler @serviceArguments @protectionServiceSources
+        if ($LASTEXITCODE -ne 0) { throw 'ClaudeEnv protection service compilation failed.' }
+    }
+
     if ($ProtectionSetupOutput) {
-        $service = Join-Path $root 'runtime\ClaudeEnvProtection.exe'
-        $serviceDigest = Join-Path $root 'runtime\ClaudeEnvProtection.sha256'
-        if (!(Test-Path -LiteralPath $service -PathType Leaf) -or !(Test-Path -LiteralPath $serviceDigest -PathType Leaf)) {
-            throw 'The signed ClaudeEnv protection service package is unavailable. Build and package the signed service before running setup.'
-        }
         if ($ProtectionPublisherThumbprint -notmatch '\A[0-9a-fA-F]{40}\z') {
             throw 'Supply the expected Authenticode publisher certificate thumbprint with -ProtectionPublisherThumbprint.'
         }
@@ -48,21 +59,22 @@ try {
         $stagedDigest = Join-Path $protectionStaging 'ClaudeEnvProtection.sha256'
         $stagedSetup = Join-Path $protectionStaging 'ClaudeEnvProtectionSetup.exe'
         New-Item -ItemType Directory -Path $protectionStaging | Out-Null
-        Copy-Item -LiteralPath $service -Destination $stagedService
-        Copy-Item -LiteralPath $serviceDigest -Destination $stagedDigest
+        $publisher = Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
+            Where-Object { $_.Thumbprint -eq $ProtectionPublisherThumbprint -and $_.HasPrivateKey } |
+            Select-Object -First 1
+        if (!$publisher) { throw 'The expected publisher certificate with private key is required to sign the protection service and setup helper.' }
+        Build-ProtectionServiceImage -ServiceOutputPath $stagedService
+        Set-AuthenticodeSignature -FilePath $stagedService -Certificate $publisher -HashAlgorithm SHA256 | Out-Null
         $signature = Get-AuthenticodeSignature -LiteralPath $stagedService
         if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
             $signature.SignerCertificate.Thumbprint -ne $ProtectionPublisherThumbprint) {
             throw 'The protection service requires a valid embedded Authenticode signature from the expected publisher.'
         }
-        $digest = [IO.File]::ReadAllText($stagedDigest).Trim()
-        if ($digest -notmatch '\A[0-9a-fA-F]{64}\z' -or (Get-FileHash -LiteralPath $stagedService -Algorithm SHA256).Hash -ne $digest) {
+        $digest = (Get-FileHash -LiteralPath $stagedService -Algorithm SHA256).Hash
+        if ($digest -notmatch '\A[0-9a-fA-F]{64}\z') {
             throw 'The protection service image SHA-256 does not match the package manifest.'
         }
-        $publisher = Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
-            Where-Object { $_.Thumbprint -eq $ProtectionPublisherThumbprint -and $_.HasPrivateKey } |
-            Select-Object -First 1
-        if (!$publisher) { throw 'The expected publisher certificate with private key is required to sign the protection setup helper.' }
+        [IO.File]::WriteAllText($stagedDigest, $digest + "`n", [Text.Encoding]::ASCII)
         & $compiler /nologo /codepage:65001 /optimize+ /platform:x64 /target:exe /main:ProtectionServiceSetup "/out:$stagedSetup" @protectionSources "$root\ProtectionServiceSetup.cs" "/resource:$stagedService,protection-service.exe" "/resource:$stagedDigest,protection-service.sha256"
         if ($LASTEXITCODE -ne 0) { throw 'Protection setup helper compilation failed.' }
         Set-AuthenticodeSignature -FilePath $stagedSetup -Certificate $publisher -HashAlgorithm SHA256 | Out-Null
@@ -72,6 +84,9 @@ try {
             throw 'The protection setup helper requires a valid embedded Authenticode signature from the expected publisher.'
         }
         Copy-Item -LiteralPath $stagedSetup -Destination $ProtectionSetupOutput
+    }
+    elseif ($ProtectionServiceOutput) {
+        Build-ProtectionServiceImage -ServiceOutputPath $ProtectionServiceOutput
     }
 
     $shared = @('/nologo', '/codepage:65001', '/optimize+', '/r:System.Web.Extensions.dll',
@@ -113,9 +128,9 @@ try {
         if (!(Test-Path -LiteralPath $mihomoRuntime) -or !(Test-Path -LiteralPath $mihomoLicense)) {
             throw 'The pinned Mihomo runtime archive and license are required for the standalone-core test.'
         }
-        $testShared = @($shared) + @(
+        $testShared = @($shared) + @('/r:System.ServiceProcess.dll',
             "/resource:$mihomoRuntime,mihomo-runtime.zip", "/resource:$mihomoLicense,mihomo-runtime-LICENSE.txt")
-        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$lib\BrowserProbe.cs"
+        & $compiler @testShared '/define:PROTECTION_SERVICE_INSTALL_TESTS' /main:SalesTests "/out:$TestsOutput" @sources "$root\ProtectionService.cs" "$root\SalesTests.cs" "$root\ManagedClaudeSessionTests.cs" "$root\WindowsWfpPolicySessionTests.cs" "$root\ProtectionControlTests.cs" "$root\ProtectionServiceInstallTests.cs" "$root\ProtectionServiceLifecycleTests.cs" "$root\ProtectionServiceRecoveryTests.cs" "$root\ProtectionServiceHostTests.cs" "$lib\BrowserProbe.cs"
         if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
     }
 } finally {
