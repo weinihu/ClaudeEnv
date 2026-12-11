@@ -61,9 +61,22 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --locked --release
 
       - name: Verify macOS client scaffold
+        shell: bash
         run: |
-          swift test --package-path macos-client
-          swift build --package-path macos-client -c release
+          set +e
+          swift test --package-path macos-client -v 2>&1 | tee swift-test.log
+          test_status=${PIPESTATUS[0]}
+          swift build --package-path macos-client -c release -v 2>&1 | tee -a swift-test.log
+          build_status=${PIPESTATUS[0]}
+          if [ "$test_status" -ne 0 ] || [ "$build_status" -ne 0 ]; then exit 1; fi
+
+      - name: Upload macOS Swift diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Swift-Test-Log
+          path: swift-test.log
+          if-no-files-found: warn
 
       - name: Upload macOS core artifact
         uses: actions/upload-artifact@v4

@@ -20,8 +20,19 @@ jobs:
 
       - name: Run Swift package tests
         run: |
-          swift --version
-          swift test --package-path macos-client
+          set +e
+          swift --version 2>&1 | tee swift-test.log
+          swift test --package-path macos-client -v 2>&1 | tee -a swift-test.log
+          status=${PIPESTATUS[0]}
+          exit "$status"
+
+      - name: Upload Swift test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Swift-Test-Log
+          path: swift-test.log
+          if-no-files-found: warn
 
       - name: Check CLI parsing
         run: |
