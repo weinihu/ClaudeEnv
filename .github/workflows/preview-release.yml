@@ -100,6 +100,7 @@ jobs:
           set +e
           plutil -lint macos-client/NetworkExtension/Info.plist || exit 1
           plutil -lint macos-client/NetworkExtension/ClaudeEnvNetworkExtension.entitlements || exit 1
+          plutil -lint macos-client/NetworkExtension/ClaudeEnvHost.entitlements || exit 1
           swift test --package-path macos-client -v 2>&1 | tee swift-test.log
           test_status=${PIPESTATUS[0]}
           if [ "$test_status" -ne 0 ]; then

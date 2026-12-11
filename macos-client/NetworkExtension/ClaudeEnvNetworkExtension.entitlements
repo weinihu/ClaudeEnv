@@ -6,5 +6,9 @@
 	<array>
 		<string>app-proxy-provider</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.example.ClaudeEnv.shared</string>
+	</array>
 </dict>
 </plist>

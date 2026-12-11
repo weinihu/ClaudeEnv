@@ -54,8 +54,10 @@ struct ClaudeEnvMacCLI {
     private static func makeSystemBackend() throws -> SystemNetworkExtensionBackend {
         guard let providerBundleIdentifier = ProcessInfo.processInfo.environment["CLAUDEENV_NETWORK_EXTENSION_BUNDLE_ID"],
               !providerBundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let rawClaudeBundleIdentifiers = ProcessInfo.processInfo.environment["CLAUDEENV_CLAUDE_BUNDLE_IDS"] else {
-            throw MacProtectionError.backendFailed("Set CLAUDEENV_NETWORK_EXTENSION_BUNDLE_ID and CLAUDEENV_CLAUDE_BUNDLE_IDS before using the Network Extension")
+              let rawClaudeBundleIdentifiers = ProcessInfo.processInfo.environment["CLAUDEENV_CLAUDE_BUNDLE_IDS"],
+              let keychainAccessGroup = ProcessInfo.processInfo.environment["CLAUDEENV_KEYCHAIN_ACCESS_GROUP"],
+              !keychainAccessGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw MacProtectionError.backendFailed("Set CLAUDEENV_NETWORK_EXTENSION_BUNDLE_ID, CLAUDEENV_CLAUDE_BUNDLE_IDS, and CLAUDEENV_KEYCHAIN_ACCESS_GROUP before using the Network Extension")
         }
         let claudeBundleIdentifiers = rawClaudeBundleIdentifiers
             .split(separator: ",")
@@ -72,7 +74,8 @@ struct ClaudeEnvMacCLI {
         return SystemNetworkExtensionBackend(
             providerBundleIdentifier: providerBundleIdentifier,
             claudeBundleIdentifiers: claudeBundleIdentifiers,
-            claudeDesignatedRequirements: claudeDesignatedRequirements)
+            claudeDesignatedRequirements: claudeDesignatedRequirements,
+            keychainAccessGroup: keychainAccessGroup)
     }
     #endif
 }

@@ -2,6 +2,29 @@ import XCTest
 @testable import ClaudeEnvMacClient
 
 final class MacClientTests: XCTestCase {
+    final class FakeCredentialStore: MacSocks5CredentialStore {
+        var values: [String: Socks5Endpoint] = [:]
+        var removeCalls: [String] = []
+
+        func save(endpoint: Socks5Endpoint) throws -> String {
+            let reference = "fixture-\(values.count + 1)"
+            values[reference] = endpoint
+            return reference
+        }
+
+        func load(reference: String) throws -> Socks5Endpoint {
+            guard let endpoint = values[reference] else {
+                throw MacCredentialStoreError.invalidReference
+            }
+            return endpoint
+        }
+
+        func remove(reference: String) throws {
+            removeCalls.append(reference)
+            values.removeValue(forKey: reference)
+        }
+    }
+
     final class FakeBackend: MacNetworkExtensionBackend {
         var installed: Socks5Endpoint?
         var installCalls = 0
@@ -36,18 +59,42 @@ final class MacClientTests: XCTestCase {
         let configuration = try MacNetworkExtensionConfiguration(
             endpoint: endpoint,
             providerBundleIdentifier: "com.example.ClaudeEnv.NetworkExtension",
-            claudeBundleIdentifiers: ["com.anthropic.claude"])
+            claudeBundleIdentifiers: ["com.anthropic.claude"],
+            credentialReference: "fixture-reference",
+            keychainAccessGroup: "TEAMID.com.example.ClaudeEnv.shared")
 
         XCTAssertEqual(configuration.providerBundleIdentifier, "com.example.ClaudeEnv.NetworkExtension")
         XCTAssertEqual(configuration.claudeBundleIdentifiers, ["com.anthropic.claude"])
         XCTAssertEqual(
             configuration.claudeDesignatedRequirements["com.anthropic.claude"],
             "anchor apple generic and identifier \"com.anthropic.claude\"")
-        XCTAssertEqual(configuration.providerConfiguration["host"], "example.com")
-        XCTAssertEqual(configuration.providerConfiguration["port"], "1080")
-        XCTAssertEqual(configuration.providerConfiguration["username"], "user")
-        XCTAssertEqual(configuration.providerConfiguration["password"], "p@ss")
+        XCTAssertEqual(configuration.providerConfiguration["credentialReference"], "fixture-reference")
+        XCTAssertEqual(configuration.providerConfiguration["keychainAccessGroup"], "TEAMID.com.example.ClaudeEnv.shared")
+        XCTAssertEqual(configuration.keychainAccessGroup, "TEAMID.com.example.ClaudeEnv.shared")
+        XCTAssertNil(configuration.providerConfiguration["username"])
+        XCTAssertNil(configuration.providerConfiguration["password"])
         XCTAssertEqual(configuration.redactedEndpoint, "socks5://example.com:1080")
+    }
+
+    func testNetworkExtensionConfigurationRejectsEmptyCredentialReference() throws {
+        let endpoint = try Socks5Endpoint.parse("socks5://example.com:1080")
+        XCTAssertThrowsError(try MacNetworkExtensionConfiguration(
+            endpoint: endpoint,
+            providerBundleIdentifier: "com.example.ClaudeEnv.NetworkExtension",
+            claudeBundleIdentifiers: ["com.anthropic.claude"],
+            credentialReference: " ",
+            keychainAccessGroup: "TEAMID.com.example.ClaudeEnv.shared"))
+    }
+
+    func testCredentialStoreRoundTripsAndDeletesEndpoint() throws {
+        let store = FakeCredentialStore()
+        let endpoint = try Socks5Endpoint.parse("socks5://user:p%40ss@example.com:1080")
+        let reference = try store.save(endpoint: endpoint)
+
+        XCTAssertEqual(try store.load(reference: reference), endpoint)
+        try store.remove(reference: reference)
+        XCTAssertEqual(store.removeCalls, [reference])
+        XCTAssertThrowsError(try store.load(reference: reference))
     }
 
     func testNetworkExtensionConfigurationRejectsEmptyProviderIdentifier() throws {
@@ -55,7 +102,9 @@ final class MacClientTests: XCTestCase {
         XCTAssertThrowsError(try MacNetworkExtensionConfiguration(
             endpoint: endpoint,
             providerBundleIdentifier: " ",
-            claudeBundleIdentifiers: []))
+            claudeBundleIdentifiers: [],
+            credentialReference: "fixture-reference",
+            keychainAccessGroup: "TEAMID.com.example.ClaudeEnv.shared"))
     }
 
     func testSocks5ProviderConnectRequestUsesDomainAndNetworkByteOrder() throws {

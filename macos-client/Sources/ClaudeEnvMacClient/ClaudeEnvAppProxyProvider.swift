@@ -12,18 +12,13 @@ public final class ClaudeEnvAppProxyProvider: NEAppProxyProvider {
     override public func startProxy(options: [String: Any]?, completionHandler: @escaping (Error?) -> Void) {
         guard let protocolConfiguration = protocolConfiguration as? NETunnelProviderProtocol,
               let values = protocolConfiguration.providerConfiguration,
-              let host = values["host"] as? String,
-              let portText = values["port"] as? String,
-              let port = Int(portText) else {
+              let reference = values["credentialReference"] as? String,
+              let accessGroup = values["keychainAccessGroup"] as? String else {
             completionHandler(ClaudeEnvProviderError.invalidConfiguration)
             return
         }
         do {
-            endpoint = try Socks5Endpoint(
-                host: host,
-                port: port,
-                username: values["username"] as? String,
-                password: values["password"] as? String)
+            endpoint = try MacKeychainCredentialStore(accessGroup: accessGroup).load(reference: reference)
             stopped = false
             completionHandler(nil)
         } catch {
