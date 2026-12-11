@@ -33,8 +33,11 @@ public struct Socks5Endpoint: Equatable, Sendable {
               components.path.isEmpty || components.path == "/" else {
             throw MacProtectionError.invalidEndpoint("Expected socks5://host:port")
         }
+        let normalizedHost = host.hasPrefix("[") && host.hasSuffix("]")
+            ? String(host.dropFirst().dropLast())
+            : host
         return try Socks5Endpoint(
-            host: host,
+            host: normalizedHost,
             port: port,
             username: components.user,
             password: components.password
