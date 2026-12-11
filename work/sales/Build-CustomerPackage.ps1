@@ -54,13 +54,31 @@ $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Outpu
 $installInstructions = @'
 # ClaudeEnv Windows customer package
 
-1. Run `ClaudeEnvProtectionSetup.exe install-protection-service` and approve the UAC prompt.
-2. Start `ClaudeEnv-Windows.exe`, activate the customer card, enter the SOCKS5 endpoint, and use the protected Claude launch action.
-3. To restore the machine, run `ClaudeEnvProtectionSetup.exe remove-protection-service` as administrator after stopping protected Claude sessions.
+1. Run `Install-ClaudeEnv.cmd` and approve the UAC prompt.
+2. In `ClaudeEnv-Windows.exe`, activate the customer card, enter the SOCKS5 endpoint, and use the protected Claude launch action.
+3. To restore the machine, stop protected Claude sessions and run `Restore-ClaudeEnv.cmd`.
 
 The setup helper validates the embedded service, broker, adapter, signatures, and SHA-256 manifests before changing system state.
 '@
 Set-Content -LiteralPath (Join-Path $OutputDirectory 'INSTALL.md') -Value $installInstructions -Encoding UTF8
+
+$installScript = @'
+@echo off
+setlocal
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = Start-Process -FilePath '%~dp0ClaudeEnvProtectionSetup.exe' -ArgumentList 'install-protection-service' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+if errorlevel 1 exit /b %errorlevel%
+start "ClaudeEnv" "%~dp0ClaudeEnv-Windows.exe"
+'@
+Set-Content -LiteralPath (Join-Path $OutputDirectory 'Install-ClaudeEnv.cmd') -Value $installScript -Encoding ASCII
+
+$restoreScript = @'
+@echo off
+setlocal
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = Start-Process -FilePath '%~dp0ClaudeEnvProtectionSetup.exe' -ArgumentList 'remove-protection-service' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+exit /b %errorlevel%
+'@
+Set-Content -LiteralPath (Join-Path $OutputDirectory 'Restore-ClaudeEnv.cmd') -Value $restoreScript -Encoding ASCII
+
 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\THIRD_PARTY_NOTICES.md') -PathType Leaf) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\THIRD_PARTY_NOTICES.md') -Destination $OutputDirectory
 }
