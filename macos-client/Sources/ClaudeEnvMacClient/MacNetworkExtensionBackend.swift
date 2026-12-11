@@ -65,7 +65,7 @@ public final class SystemNetworkExtensionBackend: MacNetworkExtensionBackend {
         manager.localizedDescription = "ClaudeEnv protected Claude traffic"
         let perAppManager = manager.forPerAppVPN()
         perAppManager.appRules = configuration.claudeBundleIdentifiers.map {
-            NEAppRule(signingIdentifier: $0, designatedRequirement: "anchor apple")
+            NEAppRule(signingIdentifier: $0)
         }
         perAppManager.isEnabled = true
 
