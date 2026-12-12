@@ -1176,6 +1176,11 @@ internal static class SalesTests
         Check(missing.DiagnosticIpv4Matches, "matching IPv4 fields win over unrelated addresses in IP138 HTML");
         Check(!missing.DiagnosticDnsVerified &&
             missing.DiagnosticDns.Contains("未返回"), "no DNS data remains unverified");
+        var location = CommercialRouting.ReadDiagnosticLocation(
+            "{\"country_code\":\"JP\",\"region\":\"Tokyo\",\"city\":\"Tokyo\",\"isp\":\"Example ISP\",\"asn\":\"AS64500\"}");
+        Check(location.Contains("城市 · Tokyo") && location.Contains("ISP · Example ISP") &&
+            location.Contains("ASN · AS64500") && location.Contains("来源 · ip.net.coffee"),
+            "diagnostic location reports optional city ISP ASN and source");
         var wrongIp = check("ip：203.0.113.11 归属地：日本", null, "jp", null);
         Check(!wrongIp.DiagnosticIpv4Matches && wrongIp.DiagnosticIpv4.StartsWith("JP · "), "another Japan IP does not match fixed exit");
         var invalidPage = check("<title>Other address 12.68.186.164</title>", "ip=203.0.113.10\nloc=JP\n", "jp", null);

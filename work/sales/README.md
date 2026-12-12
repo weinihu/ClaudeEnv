@@ -58,7 +58,7 @@ node manage.mjs revoke /srv/networksettings-private/licenses.sqlite CARD_ID
 
 分流检测通过后，客户端会把当前 Windows 用户的 `HTTP_PROXY` 和 `HTTPS_PROXY` 设为 Clash 混合端口，并合并 `NO_PROXY` 回环地址。Claude Code 和终端会读取启动时的环境变量，设置后请重启终端、IDE 或 Claude Code。客户端不修改 Windows 系统代理。点击「恢复代理环境」可恢复设置前的值，设置后由用户手动修改的变量会保留。Claude Code 不直接支持 SOCKS 代理，因此使用本机 Clash 混合端口提供的 HTTP 代理环境；静态 SOCKS5 地址仍作为 Clash 上游代理使用。[Claude Code 网络配置](https://code.claude.com/docs/en/network-config)
 
-服务端策略覆盖 IP138、IP.cn、Net.Coffee 和 Cloudflare 测点 `1.1.1.1`。客户端通过 Clash 混合端口读取 IP.cn 和 Cloudflare 的 IPv4 结果。两者地址不同时会保留并显示各自的结果。客户端另外检查当前 Windows 用户的手动 HTTPS 代理是否指向该端口，以及是否存在匹配检测域名的常见代理例外配置。代理状态只反映 Windows 设置，浏览器实际路径受浏览器配置影响。
+服务端策略覆盖 IP138、IP.cn、Net.Coffee 和 Cloudflare 测点 `1.1.1.1`。客户端通过 Clash 混合端口读取 IP.cn 和 Cloudflare 的 IPv4 结果。两者地址不同时会保留并显示各自的结果。经固定出口查询 `ip.net.coffee/api/geoip/<ip>` 时，检测明细会附带国家、地区、城市、ISP、ASN、来源和 UTC 查询时间。第三方字段缺失时显示未知，元数据不参与出口一致性判定。客户端另外检查当前 Windows 用户的手动 HTTPS 代理是否指向该端口，以及是否存在匹配检测域名的常见代理例外配置。代理状态只反映 Windows 设置，浏览器实际路径受浏览器配置影响。
 
 熔断浏览的专用 Edge 配置会关闭 DoH、禁用 QUIC，并设置 `disable_non_proxied_udp`。浏览器检测脚本会记录实际出口、浏览器语言、时区、ICE candidate 数量和可见的公网 UDP candidate。检测值用于状态展示和泄漏排查，城市、ISP、ASN 或 WebRTC 未取得时显示未知。当前 Windows fixture 已实际启动 Edge 并通过脚本返回 ICE、语言、时区和延迟字段，真实客户网络仍需使用可用 SOCKS5 出口复验。
 
