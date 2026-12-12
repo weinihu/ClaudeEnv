@@ -32,6 +32,27 @@ try {
     }
     Write-Host 'Customer deployment script syntax=PASS'
 
+    $productionClient = Join-Path $testRoot 'ClaudeEnv-ProductionBuildFixture.exe'
+    $licenseOrigin = 'https://license.example.invalid/'
+    Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build.ps1'),
+        '-LicenseUrl', $licenseOrigin, '-PrivateRuntime', '-Output', $productionClient
+    )
+    $clientImage = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($productionClient))
+    $clientResources = $clientImage.GetManifestResourceNames()
+    foreach ($resource in @('license-origin', 'private-mihomo.zip', 'private-mihomo-LICENSE.txt')) {
+        if ($resource -notin $clientResources) { throw "Production client resource is missing: $resource" }
+    }
+    if ('trial-policy' -in $clientResources -or 'local-demo' -in $clientResources) {
+        throw 'Production client contains test authorization resources.'
+    }
+    $originReader = [IO.StreamReader]::new($clientImage.GetManifestResourceStream('license-origin'))
+    try {
+        if ($originReader.ReadToEnd() -cne $licenseOrigin) { throw 'Production authorization origin differs from the requested HTTPS origin.' }
+    }
+    finally { $originReader.Dispose() }
+    Write-Host 'Production private runtime build fixture=PASS'
+
     $packageFixture = Join-Path $testRoot 'customer-package-fixture'
     New-Item -ItemType Directory -Path $packageFixture | Out-Null
     $packageFixtureFiles = @(

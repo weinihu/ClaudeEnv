@@ -1,61 +1,29 @@
 using System;
-using System.Diagnostics;
 using System.IO;
-using System.ServiceProcess;
-
-internal interface IProtectionServiceDeploymentRunner { int Run(string path, string args); }
-internal interface IProtectionServiceDeploymentProbe { bool IsRunning(string name); }
-
-internal sealed class WindowsProtectionServiceDeploymentRunner : IProtectionServiceDeploymentRunner
-{
-    public int Run(string path, string args)
-    {
-        var info = new ProcessStartInfo(path, args) { UseShellExecute = true, Verb = "runas", CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
-        using (var process = Process.Start(info))
-        {
-            if (process == null) throw new InvalidOperationException("无法启动 ClaudeEnv 服务安装程序。");
-            process.WaitForExit();
-            return process.ExitCode;
-        }
-    }
-}
-
-internal sealed class WindowsProtectionServiceDeploymentProbe : IProtectionServiceDeploymentProbe
-{
-    public bool IsRunning(string name)
-    {
-        using (var service = new ServiceController(name))
-        {
-            try { service.Refresh(); } catch (InvalidOperationException) { return false; }
-            return service.Status == ServiceControllerStatus.Running;
-        }
-    }
-}
 
 internal static class ProtectionServiceDeployment
 {
-    internal const string ServiceName = "ClaudeEnvProtection";
-    internal const string InstallAction = "install-protection-service";
-
-    internal static void EnsureInstalled()
+    internal static int RequireRunningProcess()
     {
-        EnsureInstalled(new WindowsProtectionServiceDeploymentRunner(), new WindowsProtectionServiceDeploymentProbe(),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+        try
+        {
+            var package = ProtectionServicePackage.CreateEmbedded();
+            var files = new ProtectionServiceFileStore(package);
+            var services = new WindowsProtectionServiceOperations(package, files);
+            return RequireRunningProcess(package, services.Query(package.ServiceName));
+        }
+        catch (InvalidDataException error)
+        {
+            throw new InvalidOperationException("此客户端缺少保护服务校验材料。请下载并运行完整客户安装包。", error);
+        }
     }
 
-    internal static void EnsureInstalled(IProtectionServiceDeploymentRunner runner,
-        IProtectionServiceDeploymentProbe probe, string programFiles)
+    internal static int RequireRunningProcess(ProtectionServicePackage package, ProtectionServiceRegistration registration)
     {
-        if (runner == null) throw new ArgumentNullException("runner");
-        if (probe == null) throw new ArgumentNullException("probe");
-        if (String.IsNullOrWhiteSpace(programFiles) || !Path.IsPathRooted(programFiles))
-            throw new InvalidOperationException("Windows Program Files 目录不可用。");
-        var setup = Path.Combine(programFiles, "ClaudeEnv", "ClaudeEnvProtectionSetup.exe");
-        if (!File.Exists(setup)) throw new InvalidOperationException("ClaudeEnv 服务安装程序不可用。请先安装已签名的服务包。");
-        // Always invoke the signed helper. Its idempotent installer validates the
-        // exact service registration and embedded image digest before accepting a
-        // running service, so a same-named foreign service cannot bypass setup.
-        if (runner.Run(setup, InstallAction) != 0) throw new InvalidOperationException("ClaudeEnv 服务安装失败。");
-        if (!probe.IsRunning(ServiceName)) throw new InvalidOperationException("ClaudeEnv 服务安装后未运行。");
+        if (registration == null || !registration.Running || registration.RunningProcessId <= 0)
+            throw new InvalidOperationException("ClaudeEnv 保护服务未运行。请运行 Install-ClaudeEnv.cmd。");
+        if (!registration.Matches(package))
+            throw new InvalidOperationException("ClaudeEnv 保护服务与当前客户包不匹配。请使用同一版本的客户包。");
+        return registration.RunningProcessId;
     }
 }

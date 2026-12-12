@@ -15,6 +15,8 @@ param(
     [string]$ProtectionBrokerOutput,
     [string]$ProtectionAdapterOutput,
     [string]$ProtectionPublisherThumbprint,
+    [Parameter(ParameterSetName = 'Production')]
+    [switch]$PrivateRuntime,
     [switch]$PrivateRuntimePreview
 )
 $ErrorActionPreference = 'Stop'
@@ -34,7 +36,7 @@ if (!(Test-Path $lib)) { $lib = Split-Path -Parent $root }
 $logo = Join-Path $lib 'NetworkSettings-logo.png'
 $originFile = $null
 $protectionStaging = $null
-    $runtimeStaging = $null
+$runtimeStaging = $null
 try {
     $protectionSources = @("$root\ProtectionServicePackage.cs", "$root\ProtectionServiceInstaller.cs",
         "$root\ProtectionServiceFileStore.cs", "$root\WindowsProtectionServiceOperations.cs",
@@ -139,6 +141,7 @@ try {
             $setupSignature.SignerCertificate.Thumbprint -ne $ProtectionPublisherThumbprint) {
             throw 'The protection setup helper requires a valid embedded Authenticode signature from the expected publisher.'
         }
+        if ($ProtectionServiceOutput) { Copy-Item -LiteralPath $stagedService -Destination $ProtectionServiceOutput }
         Copy-Item -LiteralPath $stagedSetup -Destination $ProtectionSetupOutput
     }
     elseif ($ProtectionServiceOutput) {
@@ -159,14 +162,23 @@ try {
         $shared += "/resource:$originFile,license-origin"
         if ($LocalDemo) { $shared += "/resource:$originFile,local-demo" }
     }
-    if ($PrivateRuntimePreview) {
-        $previewRuntime = Join-Path $root 'runtime\mihomo-windows-amd64-compatible-v1.19.34.zip'
-        $previewLicense = Join-Path $root 'runtime\LICENSE.txt'
-        if (!(Test-Path -LiteralPath $previewRuntime) -or !(Test-Path -LiteralPath $previewLicense)) {
-            throw 'The compatible pinned Mihomo archive and license are required for the private runtime preview.'
+    if ($PrivateRuntime -or $PrivateRuntimePreview) {
+        $runtimeArchive = Join-Path $root 'runtime\mihomo-windows-amd64-compatible-v1.19.34.zip'
+        $runtimeLicense = Join-Path $root 'runtime\LICENSE.txt'
+        if (!(Test-Path -LiteralPath $runtimeArchive -PathType Leaf) -or !(Test-Path -LiteralPath $runtimeLicense -PathType Leaf)) {
+            throw 'Run Prepare-Source.ps1 -DownloadRuntime to prepare the pinned Mihomo runtime and license.'
         }
-        $shared += @('/define:PRIVATE_RUNTIME_PREVIEW', '/platform:x64',
-            "/resource:$previewRuntime,private-mihomo.zip", "/resource:$previewLicense,private-mihomo-LICENSE.txt")
+        $expectedRuntimeHash = 'CD6738D4648CC1A5F48049A1343B697AB510889D648F045C5C780FC1AB443A79'
+        if ((Get-FileHash -LiteralPath $runtimeArchive -Algorithm SHA256).Hash -ne $expectedRuntimeHash) {
+            throw 'The bundled Mihomo runtime does not match the pinned SHA-256.'
+        }
+        $shared += @('/platform:x64', "/resource:$runtimeArchive,private-mihomo.zip",
+            "/resource:$runtimeLicense,private-mihomo-LICENSE.txt")
+        if ($PrivateRuntimePreview) { $shared += '/define:PRIVATE_RUNTIME_PREVIEW' }
+        else { $shared += '/define:PRIVATE_RUNTIME' }
+    }
+    if ($ProtectionSetupOutput) {
+        $shared += @("/resource:$stagedService,protection-service.exe", "/resource:$stagedDigest,protection-service.sha256")
     }
     $sources = @("$root\LicenseClient.cs", "$root\ClaudeProxyEnvironment.cs", "$root\ClashVergeLauncher.cs", "$root\CommercialRouting.cs", "$root\SalesWindow.cs", "$root\GuardedSession.cs",
         "$root\PrivateMihomoRuntime.cs", "$root\ManagedProcessJob.cs", "$root\ManagedClaudeSession.cs", "$root\ClaudeCodeLauncher.cs", "$root\ClaudeDesktopLauncher.cs",

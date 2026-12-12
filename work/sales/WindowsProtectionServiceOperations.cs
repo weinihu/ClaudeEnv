@@ -35,7 +35,7 @@ internal sealed class WindowsProtectionServiceOperations : IProtectionServiceOpe
             var imageHash = String.Equals(registration.ImagePath, package.ImagePath, StringComparison.Ordinal)
                 ? HashInstalledImage() : null;
             return new ProtectionServiceRegistration(serviceName, registration.ImagePath, registration.AccountName,
-                registration.StartType, imageHash, registration.Running);
+                registration.StartType, imageHash, registration.Running, registration.RunningProcessId);
         }
     }
 
@@ -116,9 +116,10 @@ internal sealed class WindowsProtectionServiceOperations : IProtectionServiceOpe
             var config = (ServiceConfig)Marshal.PtrToStructure(buffer, typeof(ServiceConfig));
             var command = Marshal.PtrToStringUni(config.BinaryPath);
             var path = MatchesImageCommand(command, package.ImagePath) ? package.ImagePath : null;
+            var status = ReadStatus(service);
             return new ProtectionServiceRegistration(package.ServiceName, path, Marshal.PtrToStringUni(config.Account),
                 config.Type == OwnProcess && config.Start == AutoStart ? ProtectionServicePackage.StartMode : null,
-                package.Sha256, ReadStatus(service).CurrentState != Stopped);
+                package.Sha256, status.CurrentState != Stopped, status.CurrentState == Running ? status.ProcessId : 0);
         }
         finally
         {
@@ -137,10 +138,12 @@ internal sealed class WindowsProtectionServiceOperations : IProtectionServiceOpe
         return bytes == null ? null : ProtectionServicePackage.HashImage(bytes);
     }
 
-    private static ServiceStatus ReadStatus(ServiceHandle service)
+    private static ServiceStatusProcess ReadStatus(ServiceHandle service)
     {
-        ServiceStatus status;
-        if (!QueryServiceStatus(service, out status)) throw NativeError("Read the protection service status");
+        ServiceStatusProcess status;
+        uint needed;
+        if (!QueryServiceStatusEx(service, 0, out status, (uint)Marshal.SizeOf(typeof(ServiceStatusProcess)), out needed))
+            throw NativeError("Read the protection service status");
         return status;
     }
 
@@ -209,6 +212,14 @@ internal sealed class WindowsProtectionServiceOperations : IProtectionServiceOpe
         internal uint Type, CurrentState, ControlsAccepted, Win32ExitCode, ServiceSpecificExitCode, CheckPoint, WaitHint;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ServiceStatusProcess
+    {
+        internal uint Type, CurrentState, ControlsAccepted, Win32ExitCode, ServiceSpecificExitCode, CheckPoint, WaitHint;
+        internal int ProcessId;
+        internal uint ServiceFlags;
+    }
+
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern ServiceHandle OpenSCManager(string machine, string database, uint access);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -219,7 +230,7 @@ internal sealed class WindowsProtectionServiceOperations : IProtectionServiceOpe
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool QueryServiceConfig(ServiceHandle service, IntPtr config, uint size, out uint needed);
     [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool QueryServiceStatus(ServiceHandle service, out ServiceStatus status);
+    private static extern bool QueryServiceStatusEx(ServiceHandle service, int level, out ServiceStatusProcess status, uint size, out uint needed);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool StartService(ServiceHandle service, uint count, IntPtr args);
     [DllImport("advapi32.dll", SetLastError = true)]

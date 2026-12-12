@@ -51,19 +51,7 @@ internal sealed class ProtectionServiceFileStore : IProtectionServiceFileStore
         if (!package.MatchesImage(bytes))
             throw new InvalidDataException("The staged service image differs from the package.");
 
-        if (!CheckInstallRoot())
-        {
-            var security = new DirectorySecurity();
-            security.SetOwner(Administrators);
-            security.SetAccessRuleProtection(true, false);
-            var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-            security.AddAccessRule(new FileSystemAccessRule(Administrators, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(SystemAccount, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
-            security.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
-            Directory.CreateDirectory(package.InstallRoot, security);
-            CheckInstallRoot();
-        }
+        EnsureInstallRoot();
 
         var temporaryPath = Path.Combine(package.InstallRoot, Guid.NewGuid().ToString("N") + ".tmp");
         var staged = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -225,6 +213,23 @@ internal sealed class ProtectionServiceFileStore : IProtectionServiceFileStore
         if (!SetFileInformationByHandle(image.SafeFileHandle, FileDispositionInformation,
             ref disposition, (uint)Marshal.SizeOf(typeof(FileDispositionInfo))))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Delete the verified protection service image.");
+    }
+
+    internal void EnsureInstallRoot()
+    {
+        if (!CheckInstallRoot())
+        {
+            var security = new DirectorySecurity();
+            security.SetOwner(Administrators);
+            security.SetAccessRuleProtection(true, false);
+            var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            security.AddAccessRule(new FileSystemAccessRule(Administrators, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(SystemAccount, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            security.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+            Directory.CreateDirectory(package.InstallRoot, security);
+            CheckInstallRoot();
+        }
     }
 
     private bool CheckInstallRoot()

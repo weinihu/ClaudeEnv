@@ -13,7 +13,9 @@
 | Windows Edge WebRTC / 环境检测 | `BROWSER_PROBE_RUNTIME=PASS`，真实启动 Edge 返回 ICE 结果、浏览器语言、时区和延迟字段；专用配置关闭 DoH、QUIC 并禁用非代理 UDP |
 | Windows 熔断浏览 WebRTC 门槛 | `BROWSER_PROBE_POLICY=PASS`，熔断浏览启动前要求 ICE 完成且公网 UDP candidate 数为 0；失败会销毁 guarded session 并阻止打开 Edge；Preview 44 已发布 |
 | Windows 出口元数据 | `ReadDiagnosticLocation` fixture 通过；结果支持国家、地区、城市、ISP、ASN、来源和 UTC 查询时间，字段缺失显示未知且不参与熔断判定 |
-| Windows 一键安装和还原入口 | 客户包包含 `Install-ClaudeEnv.cmd` 和 `Restore-ClaudeEnv.cmd` |
+| Windows 客户包构建 | 生产客户端编译通过，包含 HTTPS 授权来源和经过 SHA-256 校验的 Mihomo。测试构建检查了生产资源及旧入口。签名构件另行实测 |
+| Windows 保护服务接入 | 已审核安装、已安装服务识别、命名管道进程校验及重复安装后的服务启动。受控测试拒绝无服务、服务签名包摘要不同和管道进程不符等状态 |
+| Windows 一键还原入口 | `Restore-ClaudeEnv.cmd` 先通过客户 EXE 恢复当前用户环境，成功后才提权移除服务。隔离注册表测试确认恢复原值、保留后来手改项和卡密激活，重复还原不重复写入 |
 | Windows 客户包完整性 | `Test-CustomerPackage.ps1` 校验必需文件、清单覆盖、全部 SHA-256、第三方声明和可选 Authenticode 发布者；Windows source verification 还验证额外文件会被拒绝 |
 | macOS Rust SOCKS5 核心和 Swift 客户端 | GitHub macOS runner 通过 |
 | macOS provider 源码编译 | `NEAppProxyProvider`、SOCKS5 flow relay、失败熔断代码通过 macOS CI 编译 |
@@ -26,8 +28,11 @@
 | 项目 | 当前状态 |
 | --- | --- |
 | Windows 正式 Authenticode 客户包 | 需要卖家的代码签名证书和私钥 |
-| Windows 管理员服务安装 | 当前开发机没有管理员授权，CI 只完成受控证明和源码测试 |
-| Windows 真实 Claude Code / Desktop HTTPS | 需要安装真实应用和可用 SOCKS5 卡密 |
+| Windows 管理员服务安装 | 当前开发会话无管理员令牌。安装程序已编译并验证拒绝无管理员权限的调用。带签名客户包的安装、启动、服务卸载仍需管理员实机或 Windows 沙箱 |
+| Windows 生产授权 | 本地测试卡已验证激活、设备绑定和撤销，生产 HTTPS 授权服务和测试卡待验 |
+| Windows 完整一键还原 | 专用 Edge 配置清理、跨版本升级后的还原、管理员服务移除及干净机和已有代理环境实测待验 |
+| Windows 真实 Claude Code / Desktop HTTPS | 原生 Claude Code 版本命令已通过。真实 HTTPS 请求仍需可用 SOCKS5 线路、测试卡和已安装的各项应用 |
+| Windows 应用覆盖 | 当前系统级保护覆盖经过受管启动的 Claude Code。Desktop、专用 Edge 和普通启动入口的直连阻断仍待实现或验证 |
 | Windows 出口 IP 变化、断网、端口失效熔断 | 代码和 fixture 已覆盖，真实客户网络仍未验收 |
 | macOS Xcode Network Extension target | 当前提供源码、Info.plist 和 entitlement 模板，尚未生成签名工程 |
 | Apple entitlement、Developer ID 和 notarization | 未配置 Apple Developer 环境 |

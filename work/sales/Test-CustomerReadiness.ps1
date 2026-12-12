@@ -63,7 +63,6 @@ Add-Check 'Windows x64' ([Environment]::Is64BitOperatingSystem) ([Environment]::
 $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
 $installRoot = Join-Path $programFiles 'ClaudeEnv'
 $requiredFiles = @(
-    (Join-Path $installRoot 'ClaudeEnvProtectionSetup.exe'),
     (Join-Path $installRoot 'ClaudeEnvProtection.exe'),
     (Join-Path $installRoot 'ClaudeEnvBroker.exe'),
     (Join-Path $installRoot 'ClaudeEnvAdapter.exe'),
@@ -74,7 +73,7 @@ foreach ($path in $requiredFiles) {
     Add-Check ("Package file: " + [IO.Path]::GetFileName($path)) (Test-Path -LiteralPath $path -PathType Leaf) $path 'package'
 }
 
-foreach ($path in @($requiredFiles[0], $requiredFiles[1], $requiredFiles[2], $requiredFiles[3])) {
+foreach ($path in @($requiredFiles[0], $requiredFiles[1], $requiredFiles[2])) {
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         $signature = Get-AuthenticodeSignature -LiteralPath $path
         $signed = $signature.Status -eq 'Valid' -and $signature.SignatureType -eq 'Authenticode'

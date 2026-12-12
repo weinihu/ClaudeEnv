@@ -156,7 +156,7 @@ internal static class ProtectionServiceControlTests
         var hostClientType = assembly.GetType("ProtectionHostClient", false);
         Check(hostClientType != null, "production API missing: ProtectionHostClient");
         var startClient = RequireMethod(hostClientType, "Start", hostClientType,
-            typeof(string), typeof(string), typeof(string), typeof(int), typeof(Action<Action>));
+            typeof(string), typeof(string), typeof(string), typeof(int), typeof(Action<Action>), typeof(int));
         var dispose = RequireMethod(hostClientType, "Dispose", typeof(void));
         var processId = hostClientType.GetProperty("ProcessId");
         var hasExited = hostClientType.GetProperty("HasExited");
@@ -205,7 +205,7 @@ internal static class ProtectionServiceControlTests
                 resume();
             });
             lease = Invoke(startClient, null, @"C:\fixture\claude.exe", @"C:\fixture",
-                @"C:\Users\fixture\.claude", 43123, authorizeResume);
+                @"C:\Users\fixture\.claude", 43123, authorizeResume, expectedProcessId);
             Thread.Sleep(2500);
             Check((int)processId.GetValue(lease, null) == expectedProcessId,
                 "host client returns the service-owned Claude PID");
@@ -227,7 +227,7 @@ internal static class ProtectionServiceControlTests
         var hostClientType = assembly.GetType("ProtectionHostClient", false);
         Check(hostClientType != null, "production API missing: ProtectionHostClient");
         var startClient = RequireMethod(hostClientType, "Start", hostClientType,
-            typeof(string), typeof(string), typeof(string), typeof(int), typeof(Action<Action>));
+            typeof(string), typeof(string), typeof(string), typeof(int), typeof(Action<Action>), typeof(int));
         var createPrepared = RequireMethod(messageType, "CreatePrepared", typeof(string), typeof(byte[]),
             typeof(string), typeof(int), typeof(int), typeof(int), typeof(string[]));
         var write = RequireMethod(messageType, "Write", typeof(void), typeof(Stream), typeof(string));
@@ -258,7 +258,7 @@ internal static class ProtectionServiceControlTests
                     @"C:\Users\fixture\.claude", 43124, new Action<Action>(resume =>
                     {
                         throw new IOException("The route health check failed before Claude resumed.");
-                    }));
+                    }), Process.GetCurrentProcess().Id);
             }
             catch (IOException) { failed = true; }
             Check(failed, "a failed route authorization prevents a host-client lease from returning");
@@ -275,7 +275,7 @@ internal static class ProtectionServiceControlTests
         var hostClientType = assembly.GetType("ProtectionHostClient", false);
         Check(hostClientType != null, "production API missing: ProtectionHostClient");
         var startClient = RequireMethod(hostClientType, "Start", hostClientType,
-            typeof(string), typeof(string), typeof(string), typeof(int), typeof(Action<Action>));
+            typeof(string), typeof(string), typeof(string), typeof(int), typeof(Action<Action>), typeof(int));
         var createPrepared = RequireMethod(messageType, "CreatePrepared", typeof(string), typeof(byte[]),
             typeof(string), typeof(int), typeof(int), typeof(int), typeof(string[]));
         var createRunning = RequireMethod(messageType, "CreateRunning", typeof(string), typeof(byte[]), typeof(int));
@@ -311,7 +311,7 @@ internal static class ProtectionServiceControlTests
                     {
                         resume();
                         throw new IOException("The route authorization expired after Claude resumed.");
-                    }));
+                    }), processId);
             }
             catch (IOException) { failed = true; }
             Check(failed, "a route authorization failure after Running prevents returning a lease");

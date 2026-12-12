@@ -30,8 +30,13 @@ internal sealed class ProtectionServiceRegistration
     private readonly string startType;
     private readonly string imageSha256;
     private readonly bool running;
+    internal int RunningProcessId { get; private set; }
 
     public ProtectionServiceRegistration(string serviceName, string imagePath, string accountName, string startType, string imageSha256, bool running)
+        : this(serviceName, imagePath, accountName, startType, imageSha256, running, 0) { }
+
+    internal ProtectionServiceRegistration(string serviceName, string imagePath, string accountName, string startType,
+        string imageSha256, bool running, int runningProcessId)
     {
         this.serviceName = serviceName;
         this.imagePath = imagePath;
@@ -39,6 +44,7 @@ internal sealed class ProtectionServiceRegistration
         this.startType = startType;
         this.imageSha256 = imageSha256;
         this.running = running;
+        RunningProcessId = runningProcessId;
     }
 
     public string ServiceName { get { return serviceName; } }
@@ -96,6 +102,8 @@ internal static class ProtectionServiceInstaller
                 throw new InvalidOperationException("The installed protection service or its image differs from the package.");
             if (request.Action == ProtectionServiceInstallRequest.Remove)
                 Remove(package, serviceOperations, files, registration);
+            else if (!registration.Running)
+                serviceOperations.Start(package.ServiceName);
             return;
         }
 

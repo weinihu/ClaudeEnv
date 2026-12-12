@@ -119,6 +119,11 @@ internal static class ProtectionServiceInstallTests
             AssertOrder(order, "Query", "Read");
             Assert(mutationsAfterInstall == scm.Mutations + files.Mutations, "repeat install mutated matching service or image");
 
+            scm.SeedService("ClaudeProtectionFixture", Registration(installed, false));
+            order.Clear();
+            execute.Invoke(null, new[] { install, package, scmProxy, fileProxy });
+            AssertOrder(order, "Query", "Read", "Start");
+
             foreach (var conflict in new[] { Registration(registrationType, "ClaudeProtectionFixture", path + ".other", "LocalSystem", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "Other", "Automatic", hash, false), Registration(registrationType, "ClaudeProtectionFixture", path, "LocalSystem", "Automatic", Hash(new byte[] { 3 }), false) })
             {
                 scm.SeedService("ClaudeProtectionFixture", conflict); files.SeedFile(path, bytes);

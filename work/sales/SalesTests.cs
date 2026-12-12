@@ -1352,6 +1352,23 @@ internal static class SalesTests
                 store.Read(ClaudeProxyEnvironment.HttpsProxy).SameAs(originalHttps) &&
                 !store.Read(ClaudeProxyEnvironment.NoProxy).Exists,
                 "registry restore preserves original values, registry types, and missing values");
+            var license = new LocalLicense { Token = "fixture-card-token", Proxy = "socks5://fixture.invalid:1080",
+                GuardedProxyHash = "fixture-digest", GuardedExit = "192.0.2.10", ClaudeCodeExecutable = "fixture.exe",
+                ClaudeCodeWorkingDirectory = path };
+            license.ProxyEnvironment = ClaudeProxyEnvironment.Apply(null, 19001, store, value => license.ProxyEnvironment = value);
+            var changed = ProxyEnvironmentValue.StringValue("http://changed.invalid:8181");
+            store.Write(ClaudeProxyEnvironment.HttpsProxy, changed);
+            var saves = 0;
+            SalesWindow.RestoreCustomerEnvironment(license, store, () => saves++);
+            SalesWindow.RestoreCustomerEnvironment(license, store, () => saves++);
+            Check(saves == 1 && license.Token == "fixture-card-token" && license.ProxyEnvironment == null &&
+                license.Proxy == null && license.GuardedProxyHash == null && license.GuardedExit == null &&
+                license.ClaudeCodeExecutable == null && license.ClaudeCodeWorkingDirectory == null,
+                "package restore clears its settings once and preserves card activation");
+            Check(store.Read(ClaudeProxyEnvironment.HttpProxy).SameAs(originalHttp) &&
+                store.Read(ClaudeProxyEnvironment.HttpsProxy).SameAs(changed) && !store.Read(ClaudeProxyEnvironment.NoProxy).Exists,
+                "package restore does not overwrite proxy values changed by the user");
+            Console.WriteLine("WINDOWS_CUSTOMER_PROFILE_RESTORE=PASS");
             Console.WriteLine("WINDOWS_REGISTRY_PROXY_ENVIRONMENT=PASS");
         }
         finally

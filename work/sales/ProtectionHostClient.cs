@@ -1,9 +1,11 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 internal sealed class ProtectionHostClient : IClaudeProcessLease
 {
@@ -31,6 +33,13 @@ internal sealed class ProtectionHostClient : IClaudeProcessLease
     internal static ProtectionHostClient Start(string executable, string workingDirectory, string claudeConfigDirectory,
         int relayPort, Action<Action> authorizeResume)
     {
+        return Start(executable, workingDirectory, claudeConfigDirectory, relayPort, authorizeResume,
+            ProtectionServiceDeployment.RequireRunningProcess());
+    }
+
+    private static ProtectionHostClient Start(string executable, string workingDirectory, string claudeConfigDirectory,
+        int relayPort, Action<Action> authorizeResume, int serviceProcessId)
+    {
         if (authorizeResume == null) throw new ArgumentNullException("authorizeResume");
         var token = new byte[ProtectionPipeAuthenticator.RunTokenLength];
         using (var random = System.Security.Cryptography.RandomNumberGenerator.Create()) random.GetBytes(token);
@@ -44,6 +53,7 @@ internal sealed class ProtectionHostClient : IClaudeProcessLease
             bootstrap = new NamedPipeClientStream(".", ProtectionPipeServer.BootstrapPipeName,
                 PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             bootstrap.Connect(ConnectTimeoutMilliseconds);
+            RequireServicePeer(bootstrap, serviceProcessId);
             ProtectionHostMessage.Write(bootstrap, ProtectionHostMessage.CreateOpenSession(token));
             var ready = ReadWithTimeout(bootstrap);
             RequireToken(ready, token);
@@ -54,6 +64,7 @@ internal sealed class ProtectionHostClient : IClaudeProcessLease
             session = new NamedPipeClientStream(".", ready.PipeName,
                 PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             session.Connect(ConnectTimeoutMilliseconds);
+            RequireServicePeer(session, serviceProcessId);
             ProtectionHostMessage.Write(session, ProtectionHostMessage.CreateStart(token, executable,
                 workingDirectory, claudeConfigDirectory, relayPort));
             var prepared = ReadWithTimeout(session);
@@ -101,6 +112,19 @@ internal sealed class ProtectionHostClient : IClaudeProcessLease
             if (bootstrap != null) bootstrap.Dispose();
         }
     }
+
+    internal static void RequireServicePeer(NamedPipeClientStream pipe, int serviceProcessId)
+    {
+        int peerProcessId;
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out peerProcessId) || peerProcessId != serviceProcessId)
+        {
+            pipe.Dispose();
+            throw new UnauthorizedAccessException("ClaudeEnv 控制管道未连接到已验证的保护服务。");
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out int processId);
 
     private void StartHeartbeat()
     {

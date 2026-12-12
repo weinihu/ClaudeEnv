@@ -54,7 +54,6 @@ internal sealed class ProtectionRuntimePackage
 
     internal ProtectionRuntimeInstall Install()
     {
-        EnsureRoot();
         var createdBroker = !File.Exists(BrokerPath);
         var createdAdapter = !File.Exists(AdapterPath);
         WriteExact(BrokerPath, broker, brokerHash);
@@ -131,26 +130,6 @@ internal sealed class ProtectionRuntimePackage
             if (createdAdapter) DeleteExact(package.AdapterPath, package.adapterHash);
             if (createdBrokerDigest) DeleteDigest(package.BrokerDigestPath, package.brokerHash);
             if (createdAdapterDigest) DeleteDigest(package.AdapterDigestPath, package.adapterHash);
-        }
-    }
-
-    private void EnsureRoot()
-    {
-        if (!Directory.Exists(root))
-        {
-            var security = new DirectorySecurity();
-            var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-            security.SetOwner(administrators);
-            security.SetAccessRuleProtection(true, false);
-            security.AddAccessRule(new FileSystemAccessRule(administrators, FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
-                FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None, AccessControlType.Allow));
-            Directory.CreateDirectory(root, security);
         }
     }
 

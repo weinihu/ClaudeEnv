@@ -14,7 +14,9 @@ using Microsoft.Win32;
 
 [assembly: AssemblyProduct("NetworkSettings Claude")]
 [assembly: AssemblyTitle("NetworkSettings Claude Licensing Edition")]
-#if PRIVATE_RUNTIME_PREVIEW
+#if PRIVATE_RUNTIME
+[assembly: AssemblyVersion("2.7.0.0")]
+#elif PRIVATE_RUNTIME_PREVIEW
 [assembly: AssemblyVersion("2.6.0.0")]
 #else
 [assembly: AssemblyVersion("2.4.0.0")]
@@ -71,8 +73,10 @@ internal sealed class SalesWindow : Form
     private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, string text);
 
     [STAThread]
-    private static void Main()
+    private static int Main(string[] commandLine)
     {
+        var restore = commandLine.Length == 1 && commandLine[0] == "--restore-user-environment";
+        if (commandLine.Length != 0 && !restore) return 2;
         AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
         {
             if (new AssemblyName(args.Name).Name != "YamlDotNet") return null;
@@ -85,23 +89,55 @@ internal sealed class SalesWindow : Form
         };
         using (var guard = new Mutex(false, "Local\\NetworkSettings-Claude-Sales"))
         {
-            try { if (!guard.WaitOne(0)) return; }
+            try
+            {
+                if (!guard.WaitOne(0))
+                {
+                    if (restore) MessageBox.Show("请关闭 ClaudeEnv 客户端，再运行还原。", "ClaudeEnv");
+                    return restore ? 1 : 0;
+                }
+            }
             catch (AbandonedMutexException) { }
             try
             {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 if (PrivateMihomoRuntime.Available) PrivateMihomoRuntime.CleanupStaleDirectories();
-                Application.Run(new SalesWindow(LocalLicense.Load(), ReadTrialPolicy()));
+                var license = LocalLicense.Load();
+                if (restore) RestoreCustomerEnvironment(license, new RegistryUserProxyEnvironmentStore(), license.Save);
+                else Application.Run(new SalesWindow(license, ReadTrialPolicy()));
+                return 0;
             }
             catch (Exception error)
             {
                 var problem = error is System.Security.Cryptography.CryptographicException ?
                     "无法读取此 Windows 用户的授权，请联系卖家。" : "应用无法启动，请联系卖家。";
+                if (restore) problem = "ClaudeEnv 用户环境还原失败。" + Environment.NewLine + error.Message;
                 MessageBox.Show(problem, "NetworkSettings Claude", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
             }
             finally { guard.ReleaseMutex(); }
         }
+    }
+
+    internal static void RestoreCustomerEnvironment(LocalLicense license, IUserProxyEnvironmentStore store, Action save)
+    {
+        if (license.ProxyEnvironment == null && license.Proxy == null && license.GuardedProxyHash == null &&
+            license.GuardedExit == null && license.ClaudeCodeExecutable == null && license.ClaudeCodeWorkingDirectory == null)
+            return;
+
+        Action<ClaudeProxyEnvironmentState> persist = restored =>
+        {
+            license.ProxyEnvironment = restored;
+            license.Proxy = null;
+            license.GuardedProxyHash = null;
+            license.GuardedExit = null;
+            license.ClaudeCodeExecutable = null;
+            license.ClaudeCodeWorkingDirectory = null;
+            save();
+        };
+        if (license.ProxyEnvironment == null) persist(null);
+        else ClaudeProxyEnvironment.Restore(license.ProxyEnvironment, store, persist);
     }
 
     private static RoutingPolicy ReadTrialPolicy()
@@ -133,7 +169,7 @@ internal sealed class SalesWindow : Form
         BackColor = Content;
         Text = "NetworkSettings · Claude 客户端 v" + typeof(SalesWindow).Assembly.GetName().Version.ToString(2) +
             (trialPolicy != null ? " · 免卡密试用" : IsLocalActivation ? " · 本机激活" : "") +
-            (PrivateMihomoRuntime.Available ? " · 专用代理预览" : "");
+            (PrivateMihomoRuntime.Available ? " · 专用代理" : "");
         Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
@@ -894,7 +930,6 @@ internal sealed class SalesWindow : Form
                     desktop = true;
                 }
                 launchedDesktop = desktop;
-                if (!desktop) ProtectionServiceDeployment.EnsureInstalled();
                 var workingDirectory = ClaudeCodeLauncher.ResolveWorkingDirectory(configuredFolder);
                 if (ClaudeCodeLauncher.HasLocalManagedProxy())
                     throw new IOException("检测到 Claude Code 托管代理配置，请联系管理员核对策略后再启动。");

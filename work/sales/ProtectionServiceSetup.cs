@@ -37,12 +37,14 @@ internal static class ProtectionServiceSetup
                 {
                     var files = new ProtectionServiceFileStore(package);
                     var runtime = ProtectionRuntimePackage.CreateEmbedded();
+                    var services = new WindowsProtectionServiceOperations(package, files);
                     if (request.Action == ProtectionServiceInstallRequest.Install)
                     {
+                        files.EnsureInstallRoot();
                         var runtimeInstall = runtime.Install();
                         try
                         {
-                            ProtectionServiceInstaller.Execute(request, package, new WindowsProtectionServiceOperations(package, files), files);
+                            ProtectionServiceInstaller.Execute(request, package, services, files);
                         }
                         catch
                         {
@@ -52,7 +54,7 @@ internal static class ProtectionServiceSetup
                     }
                     else
                     {
-                        ProtectionServiceInstaller.Execute(request, package, new WindowsProtectionServiceOperations(package, files), files);
+                        ProtectionServiceInstaller.Execute(request, package, services, files);
                         runtime.Remove();
                     }
                 }

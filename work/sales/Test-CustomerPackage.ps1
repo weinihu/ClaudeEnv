@@ -19,7 +19,9 @@ if (!(Test-Path -LiteralPath $PackageDirectory -PathType Container)) {
 $root = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $manifestPath = Join-Path $root 'package.json'
 $hashPath = Join-Path $root 'SHA256SUMS.txt'
-foreach ($required in @('package.json', 'SHA256SUMS.txt', 'INSTALL.md', 'Install-ClaudeEnv.cmd', 'Restore-ClaudeEnv.cmd', 'THIRD_PARTY_NOTICES.md')) {
+$executables = @('ClaudeEnv-Windows.exe', 'ClaudeEnvProtection.exe', 'ClaudeEnvProtectionSetup.exe', 'ClaudeEnvBroker.exe', 'ClaudeEnvAdapter.exe')
+$requiredFiles = @('package.json', 'SHA256SUMS.txt', 'INSTALL.md', 'Install-ClaudeEnv.cmd', 'Restore-ClaudeEnv.cmd', 'THIRD_PARTY_NOTICES.md') + $executables
+foreach ($required in $requiredFiles) {
     Add-Check "Package file: $required" (Test-Path -LiteralPath (Join-Path $root $required) -PathType Leaf) (Join-Path $root $required) 'package'
 }
 
@@ -75,7 +77,7 @@ if (Test-Path -LiteralPath $hashPath -PathType Leaf) {
 }
 
 if ($ExpectedPublisherThumbprint) {
-    foreach ($name in @('ClaudeEnv-Windows.exe', 'ClaudeEnvProtection.exe', 'ClaudeEnvProtectionSetup.exe', 'ClaudeEnvBroker.exe', 'ClaudeEnvAdapter.exe')) {
+    foreach ($name in $executables) {
         $path = Join-Path $root $name
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
         $signature = Get-AuthenticodeSignature -LiteralPath $path

@@ -21,7 +21,7 @@ $adapter = Join-Path $OutputDirectory 'ClaudeEnvAdapter.exe'
 
 $buildArguments = @(
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build.ps1'),
-    '-LicenseUrl', $LicenseUrl.AbsoluteUri,
+    '-LicenseUrl', $LicenseUrl.AbsoluteUri, '-PrivateRuntime',
     '-Output', $client,
     '-ProtectionServiceOutput', $service,
     '-ProtectionSetupOutput', $setup,
@@ -41,8 +41,8 @@ $installInstructions = @'
 # ClaudeEnv Windows customer package
 
 1. Run `Install-ClaudeEnv.cmd` and approve the UAC prompt.
-2. In `ClaudeEnv-Windows.exe`, activate the customer card, enter the SOCKS5 endpoint, and use the protected Claude launch action.
-3. To restore the machine, stop protected Claude sessions and run `Restore-ClaudeEnv.cmd`.
+2. In `ClaudeEnv-Windows.exe`, activate the customer card, enter the SOCKS5 endpoint, and use the protected Claude launch action. The package includes its own Mihomo runtime.
+3. Close the ClaudeEnv client. From the same Windows account, run `Restore-ClaudeEnv.cmd` and approve the UAC prompt. The restore recovers the user's saved proxy environment before removing the service. It clears saved ClaudeEnv proxy and launch settings and keeps the card activation.
 
 The setup helper validates the embedded service, broker, adapter, signatures, and SHA-256 manifests before changing system state.
 '@
@@ -50,8 +50,9 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory 'INSTALL.md') -Value $insta
 
 $installScript = @'
 @echo off
-setlocal
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = Start-Process -FilePath '%~dp0ClaudeEnvProtectionSetup.exe' -ArgumentList 'install-protection-service' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+setlocal DisableDelayedExpansion
+set "CLAUDEENV_SETUP=%~dp0ClaudeEnvProtectionSetup.exe"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath $env:CLAUDEENV_SETUP -ArgumentList 'install-protection-service' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
 if errorlevel 1 exit /b %errorlevel%
 start "ClaudeEnv" "%~dp0ClaudeEnv-Windows.exe"
 '@
@@ -59,8 +60,11 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory 'Install-ClaudeEnv.cmd') -V
 
 $restoreScript = @'
 @echo off
-setlocal
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = Start-Process -FilePath '%~dp0ClaudeEnvProtectionSetup.exe' -ArgumentList 'remove-protection-service' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+setlocal DisableDelayedExpansion
+start "ClaudeEnv restore" /wait "%~dp0ClaudeEnv-Windows.exe" --restore-user-environment
+if errorlevel 1 exit /b %errorlevel%
+set "CLAUDEENV_SETUP=%~dp0ClaudeEnvProtectionSetup.exe"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath $env:CLAUDEENV_SETUP -ArgumentList 'remove-protection-service' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
 exit /b %errorlevel%
 '@
 Set-Content -LiteralPath (Join-Path $OutputDirectory 'Restore-ClaudeEnv.cmd') -Value $restoreScript -Encoding ASCII
