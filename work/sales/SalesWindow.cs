@@ -50,6 +50,7 @@ internal sealed class SalesWindow : Form
     private Label status, detail, intro, configurationHeading, environmentStatus;
     private string environmentWarning;
     private readonly Label[] values = new Label[8];
+    private readonly ToolTip diagnosticToolTip = new ToolTip();
     private readonly Panel formPanel = new Panel(), savedPanel = new Panel(), results = new Panel();
     private readonly Panel cardPanel = new Panel(), proxyPanel = new Panel();
     private readonly Panel summary = new DesktopTheme.Surface { Name = "service-summary" };
@@ -1156,7 +1157,13 @@ internal sealed class SalesWindow : Form
             Set(values[i], result.Traces[i], !multipleJapaneseExits && result.Traces[i].StartsWith("JP · ", StringComparison.Ordinal) ? Teal : Warning);
         Set(values[4], result.Dns ? "4 个域名解析通过" : (CommercialRouting.Hosts.Length - result.DnsFailures.Length) +
             "/4 通过 · " + result.DnsFailures[0] + (result.DnsFailures.Length > 1 ? " 等失败" : " 失败"), result.Dns ? Teal : Warning);
-        Set(values[5], result.DiagnosticIpv4 ?? "需更新服务端策略", result.DiagnosticIpv4Matches ? Teal : Warning);
+        var diagnosticIpv4 = result.DiagnosticIpv4 ?? "需更新服务端策略";
+        var diagnosticHeadline = diagnosticIpv4.Split(new[] { "\r\n" }, StringSplitOptions.None)[0];
+        Set(values[5], diagnosticHeadline, result.DiagnosticIpv4Matches ? Teal : Warning);
+        values[5].AccessibleDescription = diagnosticIpv4;
+        diagnosticToolTip.SetToolTip(values[5], diagnosticIpv4);
+        if (result.DiagnosticIpv4 != null)
+            RecordActivity("出口元数据", "已读取", result.DiagnosticIpv4);
         Set(values[6], result.DiagnosticDns ?? "需更新服务端策略", result.DiagnosticDnsVerified ? Teal : Warning);
         return multipleJapaneseExits;
     }
