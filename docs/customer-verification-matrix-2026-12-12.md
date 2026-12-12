@@ -11,13 +11,13 @@
 | Claude Desktop 路径发现 | `ClaudeDesktopLauncherTests` 通过，忽略 `Claude.cmd`，接受真实 `Claude.exe` |
 | Claude Desktop 代理启动参数 | 测试确认 `--proxy-server`、`--proxy-bypass-list`、HTTP(S)_PROXY、NO_PROXY 和清空 ALL_PROXY |
 | Windows Edge WebRTC / 环境检测 | `BROWSER_PROBE_RUNTIME=PASS`，真实启动 Edge 返回 ICE 结果、浏览器语言、时区和延迟字段；专用配置关闭 DoH、QUIC 并禁用非代理 UDP |
-| Windows 熔断浏览 WebRTC 门槛 | `BROWSER_PROBE_POLICY=PASS`，熔断浏览启动前要求 ICE 完成且公网 UDP candidate 数为 0；失败会销毁 guarded session 并阻止打开 Edge；Preview 42 已发布 |
+| Windows 熔断浏览 WebRTC 门槛 | `BROWSER_PROBE_POLICY=PASS`，熔断浏览启动前要求 ICE 完成且公网 UDP candidate 数为 0；失败会销毁 guarded session 并阻止打开 Edge；Preview 44 已发布 |
 | Windows 出口元数据 | `ReadDiagnosticLocation` fixture 通过；结果支持国家、地区、城市、ISP、ASN、来源和 UTC 查询时间，字段缺失显示未知且不参与熔断判定 |
 | Windows 一键安装和还原入口 | 客户包包含 `Install-ClaudeEnv.cmd` 和 `Restore-ClaudeEnv.cmd` |
 | Windows 客户包完整性 | `Test-CustomerPackage.ps1` 校验必需文件、清单覆盖、全部 SHA-256、第三方声明和可选 Authenticode 发布者；Windows source verification 还验证额外文件会被拒绝 |
 | macOS Rust SOCKS5 核心和 Swift 客户端 | GitHub macOS runner 通过 |
 | macOS provider 源码编译 | `NEAppProxyProvider`、SOCKS5 flow relay、失败熔断代码通过 macOS CI 编译 |
-| macOS 预览构件 | Preview 40 发布 Windows、Rust、Swift 和完整 Network Extension 源码压缩包；已下载检查，压缩包含 22 个预期源码、测试、Keychain entitlement 模板和 CLI 条目 |
+| macOS 预览构件 | Preview 44 发布 Windows、Rust、Swift 和完整 Network Extension 源码压缩包；已下载检查，压缩包含 22 个预期源码、测试、Keychain entitlement 模板和 CLI 条目 |
 | macOS 凭据边界 | Swift CI 通过 Keychain credential store、引用化 provider 配置和 host/provider entitlement 模板检查；真实签名 access group 仍需 Apple 环境验收 |
 
 ## 仍需客户环境验证
