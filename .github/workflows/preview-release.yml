@@ -42,7 +42,7 @@ jobs:
 
   macos-core:
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out source
         uses: actions/checkout@v4
