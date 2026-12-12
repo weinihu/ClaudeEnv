@@ -11,7 +11,7 @@
 | Claude Desktop 路径发现 | `ClaudeDesktopLauncherTests` 通过，忽略 `Claude.cmd`，接受真实 `Claude.exe` |
 | Claude Desktop 代理启动参数 | 测试确认 `--proxy-server`、`--proxy-bypass-list`、HTTP(S)_PROXY、NO_PROXY 和清空 ALL_PROXY |
 | Windows Edge WebRTC / 环境检测 | `BROWSER_PROBE_RUNTIME=PASS`，真实启动 Edge 返回 ICE 结果、浏览器语言、时区和延迟字段；专用配置关闭 DoH、QUIC 并禁用非代理 UDP |
-| Windows 熔断浏览 WebRTC 门槛 | `BROWSER_PROBE_POLICY=PASS`，熔断浏览启动前要求 ICE 完成且公网 UDP candidate 数为 0；失败会销毁 guarded session 并阻止打开 Edge |
+| Windows 熔断浏览 WebRTC 门槛 | `BROWSER_PROBE_POLICY=PASS`，熔断浏览启动前要求 ICE 完成且公网 UDP candidate 数为 0；失败会销毁 guarded session 并阻止打开 Edge；Preview 41 已发布 |
 | Windows 一键安装和还原入口 | 客户包包含 `Install-ClaudeEnv.cmd` 和 `Restore-ClaudeEnv.cmd` |
 | Windows 客户包完整性 | `Test-CustomerPackage.ps1` 校验必需文件、清单覆盖、全部 SHA-256、第三方声明和可选 Authenticode 发布者；Windows source verification 还验证额外文件会被拒绝 |
 | macOS Rust SOCKS5 核心和 Swift 客户端 | GitHub macOS runner 通过 |
