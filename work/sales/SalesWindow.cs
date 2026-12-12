@@ -780,6 +780,13 @@ internal sealed class SalesWindow : Form
                     return GuardedSession.Start(PrivateMihomoRuntime.Start(endpoint, policy), expected);
                 return GuardedSession.Start(ClashProfile.CorePath(), Path.Combine(data, "GuardedCore"), endpoint, policy, expected);
             });
+            var browserProbe = await Task.Run(() => BrowserProbe.Run(
+                edge, guardedSession.Port, "en-US", "Arial", true, null,
+                latencyOnly: true, fullLatency: true, configuredProfile: profile));
+            if (!BrowserProbe.IsSafeForProtectedBrowser(browserProbe.rtc))
+                throw new IOException("浏览器 WebRTC 检测未通过，已阻止打开 Edge。请检查代理和浏览器网络设置。");
+            RecordActivity("Edge", "环境检测通过", "ICE " + browserProbe.rtc.total + " 个候选，公网 UDP 0 个，语言 " +
+                (browserProbe.language ?? "未知") + "，时区 " + (browserProbe.zone ?? "未知") + "。" );
             var previousProxy = state.Proxy;
             var previousHash = state.GuardedProxyHash;
             var previousExit = state.GuardedExit;

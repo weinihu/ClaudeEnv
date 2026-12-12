@@ -32,6 +32,11 @@ internal sealed class BrowserProbe
         public int total { get; set; }
     }
 
+    internal static bool IsSafeForProtectedBrowser(Ice ice)
+    {
+        return ice != null && ice.complete && ice.publicUdp == 0;
+    }
+
     public sealed class Target
     {
         public string type { get; set; }

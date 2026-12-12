@@ -178,6 +178,7 @@ internal static class SalesTests
         };
         var policy = Json.Deserialize<RoutingPolicy>(File.ReadAllText(args[0]));
         TestBrowserProbeAsset();
+        TestBrowserProbePolicy();
         TestRouting(policy);
         TestCircuitBreaker();
         TestLocalTools();
@@ -241,6 +242,17 @@ internal static class SalesTests
             }
         }
         Console.WriteLine("BROWSER_PROBE_ASSET=PASS");
+    }
+
+    private static void TestBrowserProbePolicy()
+    {
+        Check(BrowserProbe.IsSafeForProtectedBrowser(new BrowserProbe.Ice { complete = true, publicUdp = 0 }),
+            "protected browser accepts a completed ICE check with no public UDP candidates");
+        Check(!BrowserProbe.IsSafeForProtectedBrowser(new BrowserProbe.Ice { complete = false, publicUdp = 0 }),
+            "protected browser rejects an incomplete ICE check");
+        Check(!BrowserProbe.IsSafeForProtectedBrowser(new BrowserProbe.Ice { complete = true, publicUdp = 1 }),
+            "protected browser rejects a public UDP candidate");
+        Console.WriteLine("BROWSER_PROBE_POLICY=PASS");
     }
 
     private static void TestBrowserProbeRuntime()
