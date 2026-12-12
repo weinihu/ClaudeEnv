@@ -281,7 +281,13 @@ internal static class ProtectionServiceInstallTests
             Assert(!ProtectionServiceFileStore.MatchesCleanupReceipt(file, Hash(new byte[] { 1 })), "mismatched cleanup digest accepted");
             File.Move(file, moved);
             Assert(ProtectionServiceFileStore.MatchesCleanupReceipt(moved, digest), "cleanup receipt lost during staging rename");
-            File.Delete(moved);
+            using (var image = ProtectionServiceFileStore.OpenImageForDeletion(moved))
+            {
+                Assert(ProtectionServiceFileStore.MatchesCleanupReceipt(moved, digest),
+                    "the deletion handle must allow checking the image cleanup receipt");
+                ProtectionServiceFileStore.DeleteOpenImage(image);
+            }
+            Assert(!File.Exists(moved), "the verified image and its receipt were not removed");
             File.WriteAllBytes(moved, bytes);
             Assert(!ProtectionServiceFileStore.MatchesCleanupReceipt(moved, digest), "replacement image inherited cleanup receipt");
 

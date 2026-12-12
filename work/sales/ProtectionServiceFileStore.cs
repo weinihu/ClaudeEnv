@@ -134,7 +134,7 @@ internal sealed class ProtectionServiceFileStore : IProtectionServiceFileStore
     private static FileStream OpenCleanupStream(string imagePath, bool write)
     {
         var handle = CreateFile(imagePath + CleanupStream, write ? GenericWrite : GenericRead,
-            (uint)FileShare.Read, IntPtr.Zero, write ? OpenAlways : OpenExisting, 0, IntPtr.Zero);
+            (uint)(write ? FileShare.Read : FileShare.Read | FileShare.Delete), IntPtr.Zero, write ? OpenAlways : OpenExisting, 0, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             var error = Marshal.GetLastWin32Error();
