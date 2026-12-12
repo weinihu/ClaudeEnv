@@ -32,7 +32,6 @@ jobs:
             -ProtectionBrokerOutput (Join-Path (Get-Location) 'dist\ClaudeEnvBroker-Preview.exe') `
             -ProtectionAdapterOutput (Join-Path (Get-Location) 'dist\ClaudeEnvAdapter-Preview.exe')
           if ($LASTEXITCODE -ne 0) { throw "Windows preview build failed with exit code $LASTEXITCODE." }
-          Get-FileHash dist\*.exe -Algorithm SHA256 | Format-Table | Out-File dist\SHA256SUMS.txt
 
       - name: Upload Windows preview artifacts
         uses: actions/upload-artifact@v4
@@ -176,6 +175,21 @@ jobs:
           name: ClaudeEnv-macOS-Client-Scaffold
           path: release/ClaudeEnv-macOS-Client-Scaffold
 
+      - name: Generate release SHA256 manifest
+        shell: pwsh
+        run: |
+          $releaseRoot = Join-Path (Get-Location) 'release'
+          $files = @(Get-ChildItem -LiteralPath $releaseRoot -File -Recurse | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name)
+          $names = @($files | ForEach-Object Name)
+          if (($names | Sort-Object -Unique).Count -ne $names.Count) {
+            throw 'Release assets contain duplicate basenames, so a flat checksum manifest would be ambiguous.'
+          }
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          [IO.File]::WriteAllLines((Join-Path $releaseRoot 'SHA256SUMS.txt'), $lines, [Text.Encoding]::ASCII)
+
       - name: Publish preview GitHub release
         uses: softprops/action-gh-release@v2
         with:
@@ -185,5 +199,6 @@ jobs:
             release/ClaudeEnv-Windows-Preview/*
             release/ClaudeEnv-macOS-Rust-Core/*
             release/ClaudeEnv-macOS-Client-Scaffold/*
+            release/SHA256SUMS.txt
           body: |
             This is a preview artifact release. Windows Authenticode signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, Apple signing/notarization, and real customer traffic acceptance are not included in this release. The macOS artifact includes the CLI, provider source, Info.plist, and entitlement template. The Windows preview includes unsigned service, broker, and adapter images for internal testing only.
