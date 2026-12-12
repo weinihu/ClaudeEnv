@@ -55,7 +55,7 @@ Do not claim per-application fail-closed protection until the WFP proof covers T
 From the project root, compile with the inbox .NET Framework compiler:
 
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /out:work\windows-isolation\AppContainerProof.exe work\windows-isolation\AppContainerProof.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /out:work\windows-isolation\AppContainerProof.exe work\windows-isolation\AppContainerProof.cs work\sales\WindowsWfpPolicySession.cs
 ```
 
 Run the harness with the project root and the installed Claude Code executable path. For example:

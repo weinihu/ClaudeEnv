@@ -5,7 +5,13 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ProjectRoot,
 
-    [switch]$Wfp
+    [string]$ClaudePath,
+
+    [string]$ClaudeVersion,
+
+    [switch]$Wfp,
+
+    [switch]$NoLoopbackExemption
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +22,8 @@ $xmlPath = Join-Path $traceDirectory ($sessionName + '.xml')
 $summaryPath = Join-Path $traceDirectory ($sessionName + '.summary.txt')
 $traceStarted = $false
 $failure = $null
+$proofOutput = @()
+$etwOutput = @()
 
 function Get-ReportValue {
     param(
@@ -43,6 +51,13 @@ function Add-StepSummary {
 }
 
 try {
+    if (![String]::IsNullOrWhiteSpace($ClaudePath) -and [String]::IsNullOrWhiteSpace($ClaudeVersion)) {
+        throw 'A Claude version must be supplied when an executable path is provided.'
+    }
+    if ($NoLoopbackExemption -and !$Wfp) {
+        throw 'The no-loopback-exemption probe requires --wfp mode.'
+    }
+
     if ($Wfp) {
         if ($env:GITHUB_ACTIONS -ne 'true') {
             throw 'DNS trace capture is restricted to the isolated GitHub Actions runner.'
@@ -63,13 +78,30 @@ try {
     $traceStarted = $true
 
     $proofArguments = @('--run', (Resolve-Path -LiteralPath $ProjectRoot).Path)
+    if (![String]::IsNullOrWhiteSpace($ClaudePath)) {
+        $proofArguments += (Resolve-Path -LiteralPath $ClaudePath).Path
+    }
     if ($Wfp) {
         $proofArguments += '--wfp'
+    }
+    if ($NoLoopbackExemption) {
+        $proofArguments += '--wfp-no-loopback-exemption'
     }
 
     $proofOutput = @(& (Resolve-Path -LiteralPath $ProofPath).Path @proofArguments 2>&1 | ForEach-Object { $_.ToString() })
     $proofExitCode = $LASTEXITCODE
-    $proofOutput | ForEach-Object { Write-Output $_ }
+
+    if (![String]::IsNullOrWhiteSpace($ClaudePath)) {
+        $claudeMarkerCount = @($proofOutput | Where-Object { $_ -ceq 'CLAUDE_NATIVE_APPCONTAINER_VERSION=PASS' }).Count
+        $claudeVersionLine = @($proofOutput | Where-Object { $_ -like 'Claude CLI AppContainer version=exit-0 *' })
+        $expectedVersionPattern = '^Claude CLI AppContainer version=exit-0 ' + [regex]::Escape($ClaudeVersion) + '(\s|$)'
+        if ($claudeMarkerCount -ne 1 -or $claudeVersionLine.Count -ne 1 -or
+            $claudeVersionLine[0] -notmatch $expectedVersionPattern) {
+            $claudeFailure = "The in-AppContainer Claude CLI version did not match pinned version '$ClaudeVersion'. Report=[$($claudeVersionLine -join ' | ')]."
+            if ($failure) { $failure = "$failure $claudeFailure" }
+            else { $failure = $claudeFailure }
+        }
+    }
 
     $queryName = Get-ReportValue -OutputLines $proofOutput -Name 'System DNS query name'
     if ($queryName -notmatch '^[a-f0-9]{32}\.example\.com$') {
@@ -83,8 +115,12 @@ try {
     }
 
     if ($proofExitCode -ne 0) {
-        $failure = "The AppContainer network proof exited with code $proofExitCode."
+        $proofFailure = "The AppContainer network proof exited with code $proofExitCode."
+        if ($failure) { $failure = "$failure $proofFailure" }
+        else { $failure = $proofFailure }
     }
+
+    if ($failure) { throw $failure }
 
     & "$env:WINDIR\System32\logman.exe" stop $sessionName -ets | Out-Null
     $stopExitCode = $LASTEXITCODE
@@ -197,7 +233,7 @@ try {
     if ($foreignProcessEvents -ne 0 -or $reportedProcessEvents -eq 0) {
         foreach ($eventSummary in $matchingEventSummaries) {
             Add-StepSummary "- $eventSummary"
-            Write-Output $eventSummary
+            $etwOutput += $eventSummary
         }
         throw "The DNS Client ETW trace contains matching query events without an unambiguous AppContainer caller PID $clientProcessId."
     }
@@ -216,17 +252,19 @@ try {
     if ($unexpectedNetworkEvidence) {
         foreach ($eventSummary in $matchingEventSummaries) {
             Add-StepSummary "- $eventSummary"
-            Write-Output $eventSummary
+            $etwOutput += $eventSummary
         }
         throw "The DNS Client ETW trace recorded a network query, response, or unclassified completion for $queryName. Query statuses=[$($completedStatuses -join ',')]."
     }
 
     Add-StepSummary "Windows DNS Client ETW recorded $initiatedQueryCount matched local-only query initiation and completion event(s) for AppContainer process $clientProcessId with zero lost trace events."
     Add-StepSummary "- Completion statuses: $($completedStatuses -join ', ') (5=access denied, 87=invalid parameter). Every matching initiation reported IsNetworkQuery=0."
-    Write-Output "Windows DNS Client ETW matched the AppContainer PID $clientProcessId, paired every query type, and lost no events. Completion statuses: $($completedStatuses -join ',')."
+    $etwOutput += "Windows DNS Client ETW matched the AppContainer PID $clientProcessId, paired every query type, and lost no events. Completion statuses: $($completedStatuses -join ',')."
 }
 catch {
-    $failure = $_.Exception.Message
+    $caughtFailure = $_.Exception.Message
+    if ($failure) { $failure = "$failure $caughtFailure" }
+    else { $failure = $caughtFailure }
 }
 finally {
     if ($traceStarted) {
@@ -255,6 +293,10 @@ finally {
     }
 }
 
+$proofOutput | ForEach-Object { Write-Output $_ }
+$etwOutput | ForEach-Object { Write-Output $_ }
 if ($failure) {
     throw $failure
 }
+
+Write-Output 'CLAUDEENV_DNS_ETW_PASS'

@@ -27,6 +27,58 @@ function Invoke-CheckedProcess {
 try {
     & (Join-Path $root 'Prepare-Source.ps1') -DownloadRuntime
 
+    foreach ($scriptPath in @((Join-Path $root 'Test-CustomerReadiness.ps1'), (Join-Path $root 'Build-CustomerPackage.ps1'), (Join-Path $root 'Test-CustomerPackage.ps1'))) {
+        [void][scriptblock]::Create([IO.File]::ReadAllText($scriptPath))
+    }
+    Write-Host 'Customer deployment script syntax=PASS'
+
+    $productionClient = Join-Path $testRoot 'ClaudeEnv-ProductionBuildFixture.exe'
+    $licenseOrigin = 'https://license.example.invalid/'
+    Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build.ps1'),
+        '-LicenseUrl', $licenseOrigin, '-PrivateRuntime', '-Output', $productionClient
+    )
+    $clientImage = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($productionClient))
+    $clientResources = $clientImage.GetManifestResourceNames()
+    foreach ($resource in @('license-origin', 'private-mihomo.zip', 'private-mihomo-LICENSE.txt')) {
+        if ($resource -notin $clientResources) { throw "Production client resource is missing: $resource" }
+    }
+    if ('trial-policy' -in $clientResources -or 'local-demo' -in $clientResources) {
+        throw 'Production client contains test authorization resources.'
+    }
+    $originReader = [IO.StreamReader]::new($clientImage.GetManifestResourceStream('license-origin'))
+    try {
+        if ($originReader.ReadToEnd() -cne $licenseOrigin) { throw 'Production authorization origin differs from the requested HTTPS origin.' }
+    }
+    finally { $originReader.Dispose() }
+    Write-Host 'Production private runtime build fixture=PASS'
+
+    $packageFixture = Join-Path $testRoot 'customer-package-fixture'
+    New-Item -ItemType Directory -Path $packageFixture | Out-Null
+    $packageFixtureFiles = @(
+        'ClaudeEnv-Windows.exe', 'ClaudeEnvProtection.exe', 'ClaudeEnvProtectionSetup.exe',
+        'ClaudeEnvBroker.exe', 'ClaudeEnvAdapter.exe', 'INSTALL.md',
+        'Install-ClaudeEnv.cmd', 'Restore-ClaudeEnv.cmd', 'THIRD_PARTY_NOTICES.md'
+    )
+    foreach ($fileName in $packageFixtureFiles) {
+        [IO.File]::WriteAllText((Join-Path $packageFixture $fileName), "fixture-$fileName")
+    }
+    $fixtureHashes = foreach ($fileName in $packageFixtureFiles) {
+        $digest = (Get-FileHash -LiteralPath (Join-Path $packageFixture $fileName) -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$digest  $fileName"
+    }
+    [IO.File]::WriteAllLines((Join-Path $packageFixture 'SHA256SUMS.txt'), $fixtureHashes, [Text.Encoding]::ASCII)
+    $fixtureManifest = [ordered]@{ package = 'ClaudeEnv package fixture'; files = $packageFixtureFiles }
+    $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packageFixture 'package.json') -Encoding UTF8
+    Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'Test-CustomerPackage.ps1'),
+        '-PackageDirectory', $packageFixture
+    )
+    [IO.File]::WriteAllText((Join-Path $packageFixture 'unexpected.bin'), 'unexpected package file')
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'Test-CustomerPackage.ps1') -PackageDirectory $packageFixture -Json | Out-Null
+    if ($LASTEXITCODE -ne 2) { throw "Customer package tamper fixture returned unexpected exit code $LASTEXITCODE." }
+    Write-Host 'Customer package integrity fixture=PASS'
+
     $nodeTests = Get-ChildItem -LiteralPath $root -File -Filter '*.test.mjs' |
         ForEach-Object { $_.FullName }
     Invoke-CheckedProcess -Executable $node -Arguments (@('--test') + $nodeTests)
@@ -40,10 +92,35 @@ try {
 
     $clientPreview = Join-Path $testRoot 'ClaudeEnv-Preview.exe'
     $clientTests = Join-Path $testRoot 'ClaudeEnv-ClientTests.exe'
+    $protectionServicePreview = Join-Path $testRoot 'ClaudeEnvProtection.exe'
+    $protectionBrokerPreview = Join-Path $testRoot 'ClaudeEnvBroker.exe'
+    $protectionAdapterPreview = Join-Path $testRoot 'ClaudeEnvAdapter.exe'
     Invoke-CheckedProcess -Executable 'powershell.exe' -Arguments @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'build.ps1'),
-        '-StandaloneTrial', '-PrivateRuntimePreview', '-Output', $clientPreview, '-TestsOutput', $clientTests
+        '-StandaloneTrial', '-PrivateRuntimePreview', '-Output', $clientPreview, '-TestsOutput', $clientTests,
+         '-ProtectionServiceOutput', $protectionServicePreview,
+         '-ProtectionBrokerOutput', $protectionBrokerPreview,
+         '-ProtectionAdapterOutput', $protectionAdapterPreview
     )
+    if (!(Test-Path -LiteralPath $protectionServicePreview -PathType Leaf)) {
+        throw 'The ClaudeEnv protection service executable was not built as a complete Windows service image.'
+    }
+    foreach ($runtimeImage in @($protectionBrokerPreview, $protectionAdapterPreview)) {
+        if (!(Test-Path -LiteralPath $runtimeImage -PathType Leaf)) {
+            throw "The protected runtime image was not built: $runtimeImage"
+        }
+    }
+
+    foreach ($mode in @('--protected-host-protocol', '--adapter-tunnel-protocol', '--protected-relay-tunnel', '--protection-service-control', '--protection-service-run', '--protection-service-runtime', '--protection-broker-launch', '--protection-appcontainer-launch', '--protection-broker-orchestration', '--protection-broker-session-adapter', '--protection-service-deployment', '--protected-claude-launch', '--protected-connect-parser',
+            '--protected-connect-listener', '--protected-wfp-policy', '--protected-control-pipe', '--protection-service-install',
+            '--protection-service-lifecycle', '--protection-service-recovery')) {
+        Write-Host "Running Windows client fixture $mode"
+        Invoke-CheckedProcess -Executable $clientTests -Arguments @($mode)
+    }
+    Write-Host 'Running Windows browser probe fixture'
+    Invoke-CheckedProcess -Executable $clientTests -Arguments @('--browser-probe-fixture')
+    Write-Host 'Running Windows service image fixture'
+    Invoke-CheckedProcess -Executable $clientTests -Arguments @('--protection-service-host', $protectionServicePreview)
 
     $policy = Join-Path $root 'policy.json'
     foreach ($mode in @('', 'standalone-core', 'private-runtime', 'managed-claude')) {

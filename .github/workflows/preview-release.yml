@@ -1,0 +1,204 @@
+name: Preview release artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows-preview:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install pinned Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.16.0
+
+      - name: Build Windows preview artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          .\work\sales\Prepare-Source.ps1 -DownloadRuntime
+          .\work\sales\build.ps1 -StandaloneTrial -PrivateRuntimePreview `
+            -Output (Join-Path (Get-Location) 'dist\ClaudeEnv-Windows-Preview.exe') `
+            -ProtectionServiceOutput (Join-Path (Get-Location) 'dist\ClaudeEnvProtection-Preview.exe') `
+            -ProtectionBrokerOutput (Join-Path (Get-Location) 'dist\ClaudeEnvBroker-Preview.exe') `
+            -ProtectionAdapterOutput (Join-Path (Get-Location) 'dist\ClaudeEnvAdapter-Preview.exe')
+          if ($LASTEXITCODE -ne 0) { throw "Windows preview build failed with exit code $LASTEXITCODE." }
+
+      - name: Upload Windows preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-Windows-Preview
+          path: dist
+
+  macos-core:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: 1.100.1
+          components: rustfmt
+          rust-src-dir: src-tauri
+
+      - name: Verify macOS Rust core
+        shell: pwsh
+        run: |
+          $logPath = Join-Path (Get-Location) 'macos-core.log'
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check 2>&1 | Tee-Object -FilePath $logPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $relayTests = @(
+            'authenticates_a_loopback_connect_and_forwards_it_through_socks5',
+            'rejects_clients_without_the_random_proxy_credential',
+            'rejects_non_connect_requests_before_touching_the_upstream',
+            'requires_one_host_header_matching_the_connect_authority',
+            'treats_host_names_as_case_insensitive_when_matching_connect_authority',
+            'shutdown_terminates_an_active_tunnel',
+            'shutdown_cancels_a_stalled_socks5_handshake',
+            'renewal_keeps_an_active_connect_tunnel_open',
+            'trip_closes_an_active_connect_tunnel',
+            'rejected_runtime_renewal_closes_an_active_connect_tunnel',
+            'closes_clients_that_do_not_finish_http_headers_in_time',
+            'rejects_oversized_http_headers_without_connecting_upstream',
+            'one_click_shutdown_closes_the_loopback_listener'
+          )
+          foreach ($relayTest in $relayTests) {
+            cargo test --manifest-path src-tauri/Cargo.toml --locked --test socks5_http_connect $relayTest -- --exact --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
+            if ($LASTEXITCODE -ne 0) { Get-Content $logPath -Tail 120; exit $LASTEXITCODE }
+          }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --test health_lease -- --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
+          if ($LASTEXITCODE -ne 0) { Get-Content $logPath -Tail 120; exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --test socks5_url --test socks5_transport -- --test-threads=1 --nocapture 2>&1 | Tee-Object -FilePath $logPath -Append
+          if ($LASTEXITCODE -ne 0) { Get-Content $logPath -Tail 120; exit $LASTEXITCODE }
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --release 2>&1 | Tee-Object -FilePath $logPath -Append
+          if ($LASTEXITCODE -ne 0) { Get-Content $logPath -Tail 120; exit $LASTEXITCODE }
+
+      - name: Upload macOS core diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Core-Log
+          path: macos-core.log
+          if-no-files-found: warn
+
+      - name: Verify macOS client scaffold
+        shell: bash
+        run: |
+          set +e
+          plutil -lint macos-client/NetworkExtension/Info.plist || exit 1
+          plutil -lint macos-client/NetworkExtension/ClaudeEnvNetworkExtension.entitlements || exit 1
+          plutil -lint macos-client/NetworkExtension/ClaudeEnvHost.entitlements || exit 1
+          swift test --package-path macos-client -v 2>&1 | tee swift-test.log
+          test_status=${PIPESTATUS[0]}
+          if [ "$test_status" -ne 0 ]; then
+            echo '## Swift test diagnostics' >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 200 swift-test.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            diagnostic=$(grep -E 'error:|fatal error|Test Suite|failed|FAIL' swift-test.log | tail -n 20 | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
+            echo "::error title=Swift test diagnostics::$diagnostic"
+          fi
+          swift build --package-path macos-client -c release -v 2>&1 | tee -a swift-test.log
+          build_status=${PIPESTATUS[0]}
+          if [ "$test_status" -ne 0 ] || [ "$build_status" -ne 0 ]; then exit 1; fi
+          mkdir -p macos-client-artifact
+          cp macos-client/.build/release/claudeenv-mac macos-client-artifact/
+          cp macos-client/README.md macos-client-artifact/
+          cp macos-client/Package.swift macos-client-artifact/
+          cp -R macos-client/NetworkExtension macos-client-artifact/
+          cp -R macos-client/Sources macos-client-artifact/
+          cp -R macos-client/Tests macos-client-artifact/
+          swift test --package-path macos-client-artifact -v >> swift-test.log 2>&1
+          artifact_test_status=$?
+          if [ "$artifact_test_status" -ne 0 ]; then exit "$artifact_test_status"; fi
+          rm -rf macos-client-artifact/.build
+          ditto -c -k --sequesterRsrc --keepParent macos-client-artifact ClaudeEnv-macOS-NetworkExtension-Source.zip
+
+      - name: Upload macOS Swift diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Swift-Test-Log
+          path: swift-test.log
+          if-no-files-found: warn
+
+      - name: Upload macOS core artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Rust-Core
+          path: |
+            src-tauri/target/release/libclaudeenv_core.rlib
+            src-tauri/target/release/libclaudeenv_core.d
+          if-no-files-found: error
+
+      - name: Upload macOS client scaffold artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Client-Scaffold
+          path: |
+            macos-client/.build/release/claudeenv-mac
+            ClaudeEnv-macOS-NetworkExtension-Source.zip
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows-preview, macos-core]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows preview artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ClaudeEnv-Windows-Preview
+          path: release/ClaudeEnv-Windows-Preview
+
+      - name: Download macOS core artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Rust-Core
+          path: release/ClaudeEnv-macOS-Rust-Core
+
+      - name: Download macOS client scaffold artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Client-Scaffold
+          path: release/ClaudeEnv-macOS-Client-Scaffold
+
+      - name: Generate release SHA256 manifest
+        shell: pwsh
+        run: |
+          $releaseRoot = Join-Path (Get-Location) 'release'
+          $files = @(Get-ChildItem -LiteralPath $releaseRoot -File -Recurse | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name)
+          $names = @($files | ForEach-Object Name)
+          if (($names | Sort-Object -Unique).Count -ne $names.Count) {
+            throw 'Release assets contain duplicate basenames, so a flat checksum manifest would be ambiguous.'
+          }
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          [IO.File]::WriteAllLines((Join-Path $releaseRoot 'SHA256SUMS.txt'), $lines, [Text.Encoding]::ASCII)
+
+      - name: Publish preview GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          generate_release_notes: true
+          files: |
+            release/ClaudeEnv-Windows-Preview/*
+            release/ClaudeEnv-macOS-Rust-Core/*
+            release/ClaudeEnv-macOS-Client-Scaffold/*
+            release/SHA256SUMS.txt
+          body: |
+            This is a preview artifact release. Windows Authenticode signing, elevated SCM acceptance, WFP/relay end-to-end acceptance, Apple signing/notarization, and real customer traffic acceptance are not included in this release. The macOS artifact includes the CLI, provider source, Info.plist, and entitlement template. The Windows preview includes unsigned service, broker, and adapter images for internal testing only.

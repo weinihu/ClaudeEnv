@@ -166,7 +166,9 @@ internal sealed class CommercialRouting
         {
             var result = await diagnosticIpv4.ConfigureAwait(false);
             resultSet.DiagnosticIpv4 = result;
-            resultSet.DiagnosticIpv4Matches = result.StartsWith("JP · ", StringComparison.Ordinal) && result == resultSet.Traces[0];
+            var headline = result.Split(new[] { "\r\n" }, StringSplitOptions.None)[0];
+            resultSet.DiagnosticIpv4Matches = headline.StartsWith("JP · ", StringComparison.Ordinal) &&
+                headline == resultSet.Traces[0];
         }
         if (diagnosticDns != null)
         {
@@ -295,8 +297,11 @@ internal sealed class CommercialRouting
         var ip = ipCn ?? cloudflareIp;
         if (ip == null) return "测点未返回 IPv4";
         var country = cloudflareIp == null ? null : Regex.Match(cloudflare, @"(?m)^loc=(?<country>[A-Z]{2})\r?$").Groups["country"].Value;
-        var region = String.IsNullOrEmpty(country) ? CheckRegion(ip, port) : country;
-        return (region ?? "地区未知") + " · " + ip;
+        var location = ReadDiagnosticLocationData(fetch(DiagnosticsOrigin + "/api/geoip/" + Uri.EscapeDataString(ip), port));
+        var region = String.IsNullOrEmpty(country) ? location == null ? null : location.Country : country;
+        var display = (region ?? "地区未知") + " · " + ip;
+        if (location != null) display += "\r\n" + location.Display;
+        return display;
     }
 
     internal static string ReadIpCn(string body)
@@ -332,9 +337,36 @@ internal sealed class CommercialRouting
 
     private string CheckRegion(string ip, int port)
     {
-        var data = ReadDiagnosticJson<DiagnosticRegion>(fetch(DiagnosticsOrigin + "/api/geoip/" + Uri.EscapeDataString(ip), port));
-        return data != null && data.country_code != null && Regex.IsMatch(data.country_code, @"\A[A-Za-z]{2}\z")
-            ? data.country_code.ToUpperInvariant() : null;
+        var data = ReadDiagnosticLocationData(fetch(DiagnosticsOrigin + "/api/geoip/" + Uri.EscapeDataString(ip), port));
+        return data == null ? null : data.Country;
+    }
+
+    internal static string ReadDiagnosticLocation(string text)
+    {
+        var data = ReadDiagnosticLocationData(text);
+        return data == null ? "来源 · ip.net.coffee\r\n查询时间 · 未知" : data.Display;
+    }
+
+    private static DiagnosticLocationData ReadDiagnosticLocationData(string text)
+    {
+        var data = ReadDiagnosticJson<DiagnosticRegion>(text);
+        if (data == null) return null;
+        var country = NormalizeCountry(data.country_code ?? data.country);
+        var region = FirstValue(data.region_name, data.region);
+        var city = data.city;
+        var isp = FirstValue(data.isp, data.org);
+        var asn = FirstValue(data.asn, data.as_name);
+        return new DiagnosticLocationData(country, region, city, isp, asn);
+    }
+
+    private static string NormalizeCountry(string value)
+    {
+        return value != null && Regex.IsMatch(value, @"\A[A-Za-z]{2}\z") ? value.ToUpperInvariant() : null;
+    }
+
+    private static string FirstValue(params string[] values)
+    {
+        return values.FirstOrDefault(value => !String.IsNullOrWhiteSpace(value));
     }
 
     internal static T ReadDiagnosticJson<T>(string text) where T : class
@@ -431,5 +463,33 @@ internal sealed class CommercialRouting
     private sealed class ProxyResponse { public string now { get; set; } public string[] all { get; set; } }
     private sealed class DnsResponse { public int Status { get; set; } public object[] Answer { get; set; } }
     private sealed class DnsDiagnostic { public string[] dns_servers { get; set; } }
-    private sealed class DiagnosticRegion { public string country_code { get; set; } }
+    private sealed class DiagnosticRegion
+    {
+        public string country_code { get; set; }
+        public string country { get; set; }
+        public string region { get; set; }
+        public string region_name { get; set; }
+        public string city { get; set; }
+        public string isp { get; set; }
+        public string org { get; set; }
+        public string asn { get; set; }
+        public string as_name { get; set; }
+    }
+
+    private sealed class DiagnosticLocationData
+    {
+        internal readonly string Country;
+        internal readonly string Display;
+
+        internal DiagnosticLocationData(string country, string region, string city, string isp, string asn)
+        {
+            Country = country;
+            Display = "国家 · " + (country ?? "未知") + "\r\n" +
+                "地区 · " + (region ?? "未知") + "\r\n" +
+                "城市 · " + (city ?? "未知") + "\r\n" +
+                "ISP · " + (isp ?? "未知") + "\r\n" +
+                "ASN · " + (asn ?? "未知") + "\r\n" +
+                "来源 · ip.net.coffee\r\n查询时间 · " + DateTime.UtcNow.ToString("u", CultureInfo.InvariantCulture);
+        }
+    }
 }

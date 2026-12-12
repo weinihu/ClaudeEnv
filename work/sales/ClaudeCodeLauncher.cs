@@ -61,6 +61,54 @@ internal static class ClaudeCodeLauncher
                 .Concat((path ?? "").Split(Path.PathSeparator)));
     }
 
+    internal static string DiscoverDesktopExecutable()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        return FindDesktopExecutable(new[] {
+            Combine(local, "AnthropicClaude"),
+            Combine(local, "Programs", "Claude"),
+            Combine(programs, "Claude"),
+            Combine(programs, "Anthropic", "Claude")
+        });
+    }
+
+    internal static string FindDesktopExecutable(IEnumerable<string> roots)
+    {
+        if (roots == null) return null;
+        foreach (var root in roots)
+        {
+            var direct = ExistingDesktopExecutable(root);
+            if (direct != null) return direct;
+            if (!IsFullPath(root) || !Directory.Exists(root)) continue;
+            try
+            {
+                foreach (var folder in Directory.GetDirectories(root, "app-*"))
+                {
+                    var executable = ExistingDesktopExecutable(folder);
+                    if (executable != null) return executable;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return null;
+    }
+
+    internal static string ResolveDesktopExecutable(string configuredPath)
+    {
+        if (String.IsNullOrWhiteSpace(configuredPath))
+        {
+            var discovered = DiscoverDesktopExecutable();
+            if (discovered == null) throw new IOException("未找到 Claude Desktop。请先安装 Claude Desktop。");
+            return discovered;
+        }
+        if (!IsFullPath(configuredPath) || !String.Equals(Path.GetFileName(configuredPath), "Claude.exe", StringComparison.OrdinalIgnoreCase)
+            || !File.Exists(configuredPath))
+            throw new IOException("指定的 Claude Desktop 程序不可用。");
+        return Path.GetFullPath(configuredPath);
+    }
+
     internal static string FindNpmExecutable(IEnumerable<string> prefixes)
     {
         foreach (var entry in prefixes)
@@ -168,6 +216,19 @@ internal static class ClaudeCodeLauncher
         {
             if (!IsFullPath(folder)) return null;
             var executable = Path.GetFullPath(Path.Combine(folder, ExecutableName));
+            return File.Exists(executable) ? executable : null;
+        }
+        catch (ArgumentException) { return null; }
+        catch (NotSupportedException) { return null; }
+        catch (IOException) { return null; }
+    }
+
+    private static string ExistingDesktopExecutable(string folder)
+    {
+        try
+        {
+            if (!IsFullPath(folder)) return null;
+            var executable = Path.GetFullPath(Path.Combine(folder, "Claude.exe"));
             return File.Exists(executable) ? executable : null;
         }
         catch (ArgumentException) { return null; }

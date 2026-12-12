@@ -19,6 +19,7 @@ internal static class ClaudeCodeLauncherTests
         try
         {
             string executable = TestDiscovery(folder);
+            TestDesktopDiscovery(folder);
             TestLaunchConfiguration(executable, folder);
             TestLaunch(executable, folder, ProxyUrl);
             TestLaunch(executable, folder, "http://[::1]:29365");
@@ -49,6 +50,19 @@ internal static class ClaudeCodeLauncherTests
         File.Copy(path, package);
         Equal(package, ClaudeCodeLauncher.FindExecutable(null, null, Path.GetDirectoryName(packageRoot), pathFolder));
         return package;
+    }
+
+    private static void TestDesktopDiscovery(string folder)
+    {
+        var desktopRoot = Path.Combine(folder, "desktop", "AnthropicClaude");
+        Directory.CreateDirectory(desktopRoot);
+        var executable = Path.Combine(desktopRoot, "Claude.exe");
+        File.WriteAllText(Path.Combine(desktopRoot, "Claude.cmd"), "should not execute");
+        Equal(null, ClaudeCodeLauncher.FindDesktopExecutable(new[] { desktopRoot }));
+        File.Copy(typeof(ClaudeCodeLauncherTests).Assembly.Location, executable);
+        Equal(executable, ClaudeCodeLauncher.FindDesktopExecutable(new[] { desktopRoot }));
+        Equal(executable, ClaudeCodeLauncher.ResolveDesktopExecutable(executable));
+        RejectConfiguration(() => ClaudeCodeLauncher.ResolveDesktopExecutable(Path.Combine(folder, "missing", "Claude.exe")));
     }
 
     private static void TestLaunchConfiguration(string executable, string folder)

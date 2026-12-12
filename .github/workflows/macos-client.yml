@@ -1,0 +1,65 @@
+name: macOS client scaffold
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  swift-package:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Run Swift package tests
+        run: |
+          set +e
+          swift --version 2>&1 | tee swift-test.log
+          swift test --package-path macos-client -v 2>&1 | tee -a swift-test.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo '## Swift test diagnostics' >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 200 swift-test.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            diagnostic=$(grep -E 'error:|fatal error|Test Suite|failed|FAIL' swift-test.log | tail -n 20 | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
+            echo "::error title=Swift test diagnostics::$diagnostic"
+          fi
+          exit "$status"
+
+      - name: Validate Network Extension templates
+        run: |
+          plutil -lint macos-client/NetworkExtension/Info.plist
+          plutil -lint macos-client/NetworkExtension/ClaudeEnvNetworkExtension.entitlements
+          plutil -lint macos-client/NetworkExtension/ClaudeEnvHost.entitlements
+
+      - name: Upload Swift test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeEnv-macOS-Swift-Test-Log
+          path: swift-test.log
+          if-no-files-found: warn
+
+      - name: Check CLI parsing
+        run: |
+          swift run --package-path macos-client claudeenv-mac validate 'socks5://user:password@example.com:1080'
+
+      - name: Check CLI fails closed without Network Extension
+        shell: bash
+        run: |
+          set +e
+          swift run --package-path macos-client claudeenv-mac deploy 'socks5://example.com:1080'
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "deploy unexpectedly reported success without a Network Extension backend"
+            exit 1
+          fi
