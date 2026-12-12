@@ -160,6 +160,11 @@ internal static class SalesTests
             TestWindowsRegistryProxyEnvironment();
             return;
         }
+        if (args.Length == 1 && args[0] == "--browser-probe-fixture")
+        {
+            TestBrowserProbeRuntime();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--private-runtime-fixture-exit") return;
         if (args.Length == 1 && args[0] == "--private-runtime-fixture-wait")
         {
@@ -172,6 +177,7 @@ internal static class SalesTests
             using (var copy = new MemoryStream()) { stream.CopyTo(copy); return Assembly.Load(copy.ToArray()); }
         };
         var policy = Json.Deserialize<RoutingPolicy>(File.ReadAllText(args[0]));
+        TestBrowserProbeAsset();
         TestRouting(policy);
         TestCircuitBreaker();
         TestLocalTools();
@@ -219,6 +225,36 @@ internal static class SalesTests
             Check(matches, "static proxy returns the expected exit on both endpoints");
         }
         Console.WriteLine("Commercial client checks passed.");
+    }
+
+    private static void TestBrowserProbeAsset()
+    {
+        using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("BrowserProbe.js"))
+        {
+            Check(resource != null, "browser probe JavaScript is embedded in the client");
+            using (var reader = new StreamReader(resource))
+            {
+                var script = reader.ReadToEnd();
+                Check(script.Contains("RTCPeerConnection"), "browser probe inspects WebRTC ICE candidates");
+                Check(script.Contains("navigator.language"), "browser probe reports the browser language");
+                Check(script.Contains("latencies"), "browser probe reports latency samples");
+            }
+        }
+        Console.WriteLine("BROWSER_PROBE_ASSET=PASS");
+    }
+
+    private static void TestBrowserProbeRuntime()
+    {
+        var edge = BrowserSettings.EdgePath();
+        var result = BrowserProbe.Run(edge, 1, "en-US", "Arial", true, null, true)
+            .GetAwaiter().GetResult();
+        Check(result != null && result.rtc != null, "browser probe returns an ICE result");
+        Check(result.language != null && result.language.StartsWith("en", StringComparison.OrdinalIgnoreCase),
+            "browser probe returns the browser language");
+        Check(result.zone != null && result.zone.Length > 0, "browser probe returns the browser time zone");
+        Check(result.latencies != null && result.latencies.Length == 0,
+            "latency-only browser probe does not perform external latency requests");
+        Console.WriteLine("BROWSER_PROBE_RUNTIME=PASS");
     }
 
     private static void TestProtectedHostProtocol()

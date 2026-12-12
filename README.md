@@ -45,6 +45,7 @@ The macOS customer client is under `macos-client/`. It provides SOCKS5 endpoint 
 
 - Windows production customer executable: requires Clash Verge and is not a per-app guard.
 - Windows v2.7 preview: internal build, unsigned, and limited to client-managed Claude Code sessions.
+- Windows browser diagnostics: the protected Edge profile checks proxy egress, browser language/time zone, ICE/WebRTC candidate counts, and latency fields. The local Windows source verification runs the browser probe fixture. City, ISP, ASN, and real-provider WebRTC results remain environment-dependent.
 - macOS: the shared Rust parser, SOCKS5 transport, loopback relay, Swift tests, and Swift release build pass CI on the macOS 15 Intel runner. The Rust core also has a successful earlier Apple Silicon matrix run. The `macos-client` scaffold validates and persists deployment state, while Network Extension enforcement, signing, notarization, and real Claude process interception remain unverified.
 - Provider acceptance: the previously tested static SOCKS5 address timed out at TCP. Authentication and exit identity remain unverified.
 - GitHub publishing: the public source repository and CI are active. Preview tag `v2.7.0-preview.39` publishes Windows, Rust, Swift, and a clean macOS Network Extension source archive with shared-Keychain credential handling. No signed customer Release has been published.

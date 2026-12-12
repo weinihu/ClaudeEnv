@@ -9,7 +9,7 @@ $library = Join-Path $root 'lib'
 
 $requiredFiles = @(
     'YamlDotNet.dll', 'YamlDotNet-license.txt', 'NetworkSettings-logo.png', 'NetworkSettings.ico',
-    'Mihomo.cs', 'ProxyChain.cs', 'SecureDnsProxy.cs', 'BrowserSettings.cs', 'BrowserProbe.cs'
+    'Mihomo.cs', 'ProxyChain.cs', 'SecureDnsProxy.cs', 'BrowserSettings.cs', 'BrowserProbe.cs', 'BrowserProbe.js'
 )
 foreach ($fileName in $requiredFiles) {
     if (!(Test-Path -LiteralPath (Join-Path $library $fileName))) {

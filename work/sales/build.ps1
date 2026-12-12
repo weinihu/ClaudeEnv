@@ -149,7 +149,8 @@ try {
         '/r:System.Security.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Management.dll', '/r:System.IO.Compression.dll', '/r:Microsoft.VisualBasic.dll', "/r:$lib\YamlDotNet.dll",
         "/resource:$lib\YamlDotNet.dll,YamlDotNet.dll",
         "/resource:$lib\YamlDotNet-license.txt,YamlDotNet-LICENSE.txt",
-        "/resource:$logo,NetworkSettings-logo.png", "/win32icon:$lib\NetworkSettings.ico")
+        "/resource:$logo,NetworkSettings-logo.png", "/resource:$lib\BrowserProbe.js,BrowserProbe.js",
+        "/win32icon:$lib\NetworkSettings.ico")
     if ($StandaloneTrial) {
         $shared += "/resource:$root\policy.json,trial-policy"
     } else {

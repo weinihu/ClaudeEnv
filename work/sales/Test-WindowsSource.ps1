@@ -96,6 +96,8 @@ try {
         Write-Host "Running Windows client fixture $mode"
         Invoke-CheckedProcess -Executable $clientTests -Arguments @($mode)
     }
+    Write-Host 'Running Windows browser probe fixture'
+    Invoke-CheckedProcess -Executable $clientTests -Arguments @('--browser-probe-fixture')
     Write-Host 'Running Windows service image fixture'
     Invoke-CheckedProcess -Executable $clientTests -Arguments @('--protection-service-host', $protectionServicePreview)
 
