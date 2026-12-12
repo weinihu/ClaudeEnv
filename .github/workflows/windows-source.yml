@@ -28,6 +28,13 @@ jobs:
         shell: pwsh
         run: .\work\sales\Test-WindowsSource.ps1
 
+      - name: Build, install, and restore the signed customer package in the Windows VM
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: powershell
+        env:
+          CLAUDEENV_GITHUB_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: .\work\sales\Test-CustomerDeploymentFixture.ps1
+
       - name: Run elevated temporary AppContainer WFP proof
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:

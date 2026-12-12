@@ -44,7 +44,7 @@ $installInstructions = @'
 2. In `ClaudeEnv-Windows.exe`, activate the customer card, enter the SOCKS5 endpoint, and use the protected Claude launch action. The package includes its own Mihomo runtime.
 3. Close the ClaudeEnv client. From the same Windows account, run `Restore-ClaudeEnv.cmd` and approve the UAC prompt. The restore recovers the user's saved proxy environment before removing the service. It clears saved ClaudeEnv proxy and launch settings and keeps the card activation.
 
-The setup helper validates the embedded service, broker, adapter, signatures, and SHA-256 manifests before changing system state.
+The package build checks the signatures. The setup helper checks the embedded service, broker, and adapter against their SHA-256 manifests before installing them.
 '@
 Set-Content -LiteralPath (Join-Path $OutputDirectory 'INSTALL.md') -Value $installInstructions -Encoding UTF8
 
