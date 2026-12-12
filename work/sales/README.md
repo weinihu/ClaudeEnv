@@ -60,6 +60,8 @@ node manage.mjs revoke /srv/networksettings-private/licenses.sqlite CARD_ID
 
 服务端策略覆盖 IP138、IP.cn、Net.Coffee 和 Cloudflare 测点 `1.1.1.1`。客户端通过 Clash 混合端口读取 IP.cn 和 Cloudflare 的 IPv4 结果。两者地址不同时会保留并显示各自的结果。客户端另外检查当前 Windows 用户的手动 HTTPS 代理是否指向该端口，以及是否存在匹配检测域名的常见代理例外配置。代理状态只反映 Windows 设置，浏览器实际路径受浏览器配置影响。
 
+熔断浏览的专用 Edge 配置会关闭 DoH、禁用 QUIC，并设置 `disable_non_proxied_udp`。浏览器检测脚本会记录实际出口、浏览器语言、时区、ICE candidate 数量和可见的公网 UDP candidate。检测值用于状态展示和泄漏排查，城市、ISP、ASN 或 WebRTC 未取得时显示未知。当前 Windows fixture 已实际启动 Edge 并通过脚本返回 ICE、语言、时区和延迟字段，真实客户网络仍需使用可用 SOCKS5 出口复验。
+
 关闭本软件后当前 Clash 会话仍可使用。Clash 重启或重载订阅后可能覆盖本次设置，再点一次即可。卡密撤销会阻止此客户端再次应用设置，已生效的 Clash 会话需由本机正常重载。
 
 ## 熔断浏览
